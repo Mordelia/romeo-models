@@ -12,13 +12,13 @@ const feature = defineFeaturePlugin({
     // The live config is the only safe source inside the Gateway: shelling out to the
     // CLI would ask the Gateway that is currently awaiting this very operation.
     const provider = () => (api.config as any)?.models?.providers?.[config().providerId];
-    const providerModels = () => {
-      const models = provider()?.models;
+    const providerModels = async () => {
+      const models = (await romeo.liveProvider(config()))?.models;
       return Array.isArray(models) ? models.map((model: any) => String(model?.id ?? "")).filter(Boolean) : [];
     };
     startBackground(api);
     return {
-      catalog: () => romeo.snapshot(config(), providerModels()),
+      catalog: async () => romeo.snapshot(config(), await providerModels()),
       projects: () => romeo.projects(config()),
       stats: ({ days }) => romeo.stats(config(), days),
       launch: ({ fiche, projectCode, timeLimit, reservation }) =>
@@ -31,7 +31,7 @@ const feature = defineFeaturePlugin({
       verify_start: ({ fiche, projectCode, timeLimit }) =>
         romeo.verify_start(config(), fiche, projectCode, timeLimit),
       verify_status: ({ fiche }) => romeo.verify_status(config(), fiche),
-      sync_models: () => romeo.sync_models(config(), provider()),
+      sync_models: async () => romeo.sync_models(config(), await romeo.liveProvider(config())),
     };
   },
 });
@@ -47,7 +47,8 @@ function startBackground(api: any) {
   if (backgroundTimer) clearInterval(backgroundTimer);
   const tick = async () => {
     const cfg = romeo.readConfig(api.pluginConfig);
-    const declared = ((api.config as any)?.models?.providers?.[cfg.providerId]?.models ?? []) as Array<{ id?: string }>;
+    const live = await romeo.liveProvider(cfg);
+    const declared = (live?.models ?? []) as Array<{ id?: string }>;
     const current = declared.map((model) => String(model?.id ?? "")).filter(Boolean).sort();
     try {
       const snapshot = await romeo.snapshot(cfg, current);
@@ -60,7 +61,7 @@ function startBackground(api: any) {
       if (signature === current.join(",")) return;
       if (lastWrite.signature === signature && Date.now() - lastWrite.at < 60000) return;
       lastWrite = { signature, at: Date.now() };
-      await romeo.sync_models(cfg, (api.config as any)?.models?.providers?.[cfg.providerId]);
+      await romeo.sync_models(cfg, live);
     } catch {
       // A background refresh must never crash the Gateway; the next tick retries.
     }

@@ -12378,6 +12378,20 @@ async function sync_models(cfg, existing = {}) {
   );
   return { count: provider.models.length, provider: cfg.providerId, models: provider.models.map((m) => m.id) };
 }
+var providerCache = { at: 0, provider: "", value: void 0 };
+async function liveProvider(cfg) {
+  if (providerCache.provider === cfg.providerId && Date.now() - providerCache.at < 3e3) {
+    return providerCache.value;
+  }
+  try {
+    const live = await updateConfig((config) => config);
+    const value = live?.models?.providers?.[cfg.providerId];
+    providerCache = { at: Date.now(), provider: cfg.providerId, value };
+    return value;
+  } catch {
+    return providerCache.value;
+  }
+}
 async function projects(cfg) {
   const out = await ssh(cfg, `sshare -U -o Account -P -n 2>/dev/null | sort -u`, 2e4);
   const accounts = out.split("\n").map((line) => line.trim()).filter((line) => line && line !== "default" && !line.includes("|"));
@@ -12501,13 +12515,13 @@ var feature = defineFeaturePlugin({
   setup(api) {
     const config = () => readConfig(api.pluginConfig);
     const provider = () => api.config?.models?.providers?.[config().providerId];
-    const providerModels2 = () => {
-      const models = provider()?.models;
+    const providerModels2 = async () => {
+      const models = (await liveProvider(config()))?.models;
       return Array.isArray(models) ? models.map((model) => String(model?.id ?? "")).filter(Boolean) : [];
     };
     startBackground(api);
     return {
-      catalog: () => snapshot(config(), providerModels2()),
+      catalog: async () => snapshot(config(), await providerModels2()),
       projects: () => projects(config()),
       stats: ({ days }) => stats(config(), days),
       launch: ({ fiche, projectCode, timeLimit, reservation }) => launch(config(), fiche, projectCode, timeLimit, reservation),
@@ -12518,7 +12532,7 @@ var feature = defineFeaturePlugin({
       logs: ({ jobId, lines }) => logs(config(), jobId, lines),
       verify_start: ({ fiche, projectCode, timeLimit }) => verify_start(config(), fiche, projectCode, timeLimit),
       verify_status: ({ fiche }) => verify_status(config(), fiche),
-      sync_models: () => sync_models(config(), provider())
+      sync_models: async () => sync_models(config(), await liveProvider(config()))
     };
   }
 });
@@ -12528,7 +12542,8 @@ function startBackground(api) {
   if (backgroundTimer) clearInterval(backgroundTimer);
   const tick = async () => {
     const cfg = readConfig(api.pluginConfig);
-    const declared = api.config?.models?.providers?.[cfg.providerId]?.models ?? [];
+    const live = await liveProvider(cfg);
+    const declared = live?.models ?? [];
     const current = declared.map((model) => String(model?.id ?? "")).filter(Boolean).sort();
     try {
       const snapshot2 = await snapshot(cfg, current);
@@ -12538,7 +12553,7 @@ function startBackground(api) {
       if (signature === current.join(",")) return;
       if (lastWrite.signature === signature && Date.now() - lastWrite.at < 6e4) return;
       lastWrite = { signature, at: Date.now() };
-      await sync_models(cfg, api.config?.models?.providers?.[cfg.providerId]);
+      await sync_models(cfg, live);
     } catch {
     }
   };

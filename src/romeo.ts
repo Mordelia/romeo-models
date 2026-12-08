@@ -709,6 +709,23 @@ export async function sync_models(cfg: RomeoConfig, existing: any = {}) {
   return { count: provider.models.length, provider: cfg.providerId, models: provider.models.map((m) => m.id) };
 }
 
+let providerCache: { at: number; provider: string; value: any } = { at: 0, provider: "", value: undefined };
+
+/** Live provider block, read from the config file (api.config can lag behind). */
+export async function liveProvider(cfg: RomeoConfig): Promise<any> {
+  if (providerCache.provider === cfg.providerId && Date.now() - providerCache.at < 3000) {
+    return providerCache.value;
+  }
+  try {
+    const live: any = await updateConfig((config) => config);
+    const value = live?.models?.providers?.[cfg.providerId];
+    providerCache = { at: Date.now(), provider: cfg.providerId, value };
+    return value;
+  } catch {
+    return providerCache.value;
+  }
+}
+
 /** Slurm accounts the user can bill. `default` is not a project. */
 export async function projects(cfg: RomeoConfig) {
   const out = await ssh(cfg, `sshare -U -o Account -P -n 2>/dev/null | sort -u`, 20000);
