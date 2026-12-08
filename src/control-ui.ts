@@ -22,6 +22,7 @@ type Fiche = {
   jobState?: string;
   startEstimate?: string;
   reason?: string;
+  verifyAt?: number;
 };
 
 type Snapshot = {
@@ -30,6 +31,7 @@ type Snapshot = {
   projectCode: string;
   timeLimit: string;
   provider: string;
+  tunnel: { state: string; port?: number; since?: number; error?: string };
   gateway: { running: boolean; port?: number; expiresAt?: number; ready: string[]; error?: string };
   fiches: Fiche[];
   providerModels: string[];
@@ -108,13 +110,20 @@ function mount(container: HTMLElement, context: any) {
   advancedBody.append(timeInput, resaInput);
   advanced.append(advancedBody);
 
+  const tunnelButton = el("button", "romeo-btn", "Reconnecter le tunnel");
   const gatewayButton = el("button", "romeo-btn", "Démarrer la gateway");
   const gatewayStopButton = el("button", "romeo-btn", "Arrêter la gateway");
   const syncButton = el("button", "romeo-btn", "Synchroniser les modèles");
-  controls.append(projectSelect, projectInput, advanced, gatewayButton, gatewayStopButton, syncButton);
+  controls.append(projectSelect, projectInput, advanced, tunnelButton, gatewayButton, gatewayStopButton, syncButton);
 
   const banner = el("p", "romeo-banner");
   banner.hidden = true;
+  const bannerClose = el("button", "romeo-banner-close", "×");
+  bannerClose.setAttribute("aria-label", "Masquer le message");
+  bannerClose.onclick = () => {
+    banner.hidden = true;
+  };
+  banner.append(bannerClose);
 
   const filters = el("div", "romeo-filters");
   const searchInput = el("input", "romeo-search") as HTMLInputElement;
@@ -139,6 +148,8 @@ function mount(container: HTMLElement, context: any) {
   for (const label of ["Fiche", "Moteur", "Ressources", "État", "Actions"]) headerRow.append(el("th", undefined, label));
   thead.append(headerRow);
   table.append(thead, tbody);
+  const tableWrap = el("div", "romeo-table-wrap");
+  tableWrap.append(table);
 
   const dialog = el("dialog", "romeo-dialog");
   const dialogTitle = el("h2");
@@ -149,8 +160,13 @@ function mount(container: HTMLElement, context: any) {
   dialog.append(dialogTitle, dialogBody, dialogFooter);
   dialogClose.onclick = () => dialog.close();
 
-  head.append(title, status, controls, banner);
-  root.append(head, filters, table, dialog);
+  const statsDetails = el("details", "romeo-stats");
+  statsDetails.append(el("summary", undefined, "GPU·h (7 j)"));
+  const statsBody = el("div", "romeo-stats-body", "chargement…");
+  statsDetails.append(statsBody);
+
+  head.append(title, status, controls, statsDetails, banner);
+  root.append(head, filters, tableWrap, dialog);
   container.append(root);
 
   let dialogTimer: ReturnType<typeof setInterval> | null = null;
@@ -161,6 +177,7 @@ function mount(container: HTMLElement, context: any) {
 
   function fail(message: string) {
     banner.textContent = message;
+    banner.append(bannerClose);
     banner.hidden = false;
   }
 
@@ -178,9 +195,10 @@ function mount(container: HTMLElement, context: any) {
   async function call<T>(operation: string, input: unknown, write = false): Promise<T | null> {
     if (write && busy) return null;
     if (write) busy = true;
-    clearError();
     try {
-      return (await feature.invoke(operation as never, input as never)) as T;
+      const result = (await feature.invoke(operation as never, input as never)) as T;
+      if (write) clearError();
+      return result;
     } catch (error) {
       fail(error instanceof Error ? error.message : String(error));
       return null;
@@ -239,6 +257,14 @@ function mount(container: HTMLElement, context: any) {
     const next = await call<Stats>("stats", { days: 7 });
     if (next && !context.signal.aborted) {
       stats = next;
+      statsBody.replaceChildren();
+      if (!next.byFiche.length) statsBody.append(el("div", "romeo-sub", "aucun job sur la période"));
+      for (const row of next.byFiche.slice(0, 10)) {
+        const line = el("div", "romeo-stats-row");
+        line.append(el("span", undefined, row.fiche));
+        line.append(el("span", "romeo-sub", `${row.gpuHours} GPU·h · ${row.jobs} job(s)`));
+        statsBody.append(line);
+      }
       render();
     }
   }
@@ -274,13 +300,23 @@ function mount(container: HTMLElement, context: any) {
     if (!snapshot) return;
     const gateway = snapshot.gateway;
     const statsText = stats ? ` · ${stats.totalGpuHours} GPU·h / ${stats.days} j` : "";
+    const tunnel = snapshot.tunnel;
+    const tunnelText =
+      tunnel.state === "up"
+        ? `tunnel ${tunnel.port ?? ""}`
+        : tunnel.state === "restarting"
+          ? "tunnel en cours…"
+          : tunnel.state === "failed"
+            ? `tunnel en échec${tunnel.error ? ` (${tunnel.error.slice(0, 60)})` : ""}`
+            : "tunnel arrêté";
     status.textContent = snapshot.reachable
       ? gateway.running
-        ? `gateway ${gateway.port ?? ""} · ${hoursLeft(gateway.expiresAt)} · ${gateway.ready.length} prêt(s)${statsText}`
-        : `gateway arrêtée — lance-la pour rendre les modèles accessibles${statsText}`
+        ? `gateway ${gateway.port ?? ""} · ${hoursLeft(gateway.expiresAt)} · ${gateway.ready.length} prêt(s) · ${tunnelText}${statsText}`
+        : `gateway arrêtée — lance-la pour rendre les modèles accessibles · ${tunnelText}${statsText}`
       : "ROMEO injoignable";
     gatewayButton.hidden = gateway.running;
     gatewayStopButton.hidden = !gateway.running;
+    tunnelButton.hidden = tunnel.state === "up";
 
     const categories = [...new Set(snapshot.fiches.flatMap((f) => f.categories))].sort();
     if (categorySelect.options.length !== categories.length + 1) {
@@ -307,7 +343,9 @@ function mount(container: HTMLElement, context: any) {
       const nameCell = el("td");
       nameCell.append(el("strong", undefined, fiche.name));
       if (fiche.verified !== "true") nameCell.append(el("span", "romeo-badge", fiche.verified));
-      if (!declared.has(fiche.servedName)) nameCell.append(el("span", "romeo-badge romeo-warn", "non déclaré"));
+      if (fiche.state === "ready" && !declared.has(fiche.servedName)) {
+        nameCell.append(el("span", "romeo-badge romeo-warn", "non déclaré"));
+      }
       nameCell.append(el("div", "romeo-sub", fiche.id));
 
       const engineCell = el("td");
@@ -342,6 +380,11 @@ function mount(container: HTMLElement, context: any) {
             const code = projectCode();
             const time = timeInput.value.trim() || snapshot!.timeLimit;
             const reservation = resaInput.value.trim() || undefined;
+            const summary = `${fiche.nodes}×${fiche.gpus} GPU, ${time}`;
+            if (!confirm(`Lancer « ${fiche.name} » sur ${summary} ?\nCompte ${code}${reservation ? `, réservation ${reservation}` : ""}.`)) {
+              button.disabled = false;
+              return;
+            }
             const result = await call<{ jobId: string }>("launch", {
               fiche: fiche.id,
               projectCode: code,
@@ -398,6 +441,10 @@ function mount(container: HTMLElement, context: any) {
       }
 
       const verifyButton = el("button", "romeo-btn", "Vérifier");
+      if (fiche.verifyAt) {
+        verifyButton.title = `Dernier verify : ${new Date(fiche.verifyAt).toLocaleString()}`;
+        verifyButton.append(el("span", "romeo-verify-date", new Date(fiche.verifyAt).toLocaleDateString()));
+      }
       verifyButton.onclick = () => openVerify(fiche);
       actions.append(verifyButton);
 
@@ -420,7 +467,10 @@ function mount(container: HTMLElement, context: any) {
     dialog.showModal();
     const load = async () => {
       const result = await call<{ text: string }>("logs", { jobId: fiche.jobId, lines: 120 });
-      if (result && dialog.open) dialogBody.textContent = result.text || "(vide)";
+      if (!result || !dialog.open) return;
+      const atBottom = dialogBody.scrollTop + dialogBody.clientHeight >= dialogBody.scrollHeight - 24;
+      dialogBody.textContent = result.text || "(vide)";
+      if (atBottom) dialogBody.scrollTop = dialogBody.scrollHeight;
     };
     void load();
     if (dialogTimer) clearInterval(dialogTimer);
@@ -488,6 +538,12 @@ function mount(container: HTMLElement, context: any) {
       context.host.sessions.open({ sessionKey, agentId });
     }
   }
+
+  tunnelButton.onclick = async () => {
+    tunnelButton.disabled = true;
+    if (await call("tunnel_restart", {}, true)) await refresh();
+    tunnelButton.disabled = false;
+  };
 
   gatewayButton.onclick = async () => {
     gatewayButton.disabled = true;

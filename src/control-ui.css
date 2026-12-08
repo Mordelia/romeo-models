@@ -190,3 +190,75 @@
   border-radius: 999px;
   padding: 2px 8px;
 }
+
+.romeo-banner {
+  position: relative;
+  padding-right: 32px;
+}
+
+.romeo-banner-close {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.6;
+}
+
+.romeo-stats summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  opacity: 0.8;
+}
+
+.romeo-stats-body {
+  padding: 6px 0;
+  font-size: 0.82rem;
+}
+
+.romeo-stats-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 1px 0;
+}
+
+.romeo-verify-date {
+  margin-left: 6px;
+  font-size: 0.72rem;
+  opacity: 0.65;
+}
+
+.romeo-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+@media (max-width: 900px) {
+  .romeo-page {
+    padding: 10px;
+  }
+  .romeo-table th,
+  .romeo-table td {
+    padding: 6px 6px;
+    font-size: 0.84rem;
+  }
+  .romeo-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .romeo-controls,
+  .romeo-filters {
+    gap: 6px;
+  }
+  .romeo-code,
+  .romeo-search,
+  .romeo-category {
+    min-width: 0;
+    flex: 1 1 140px;
+  }
+}

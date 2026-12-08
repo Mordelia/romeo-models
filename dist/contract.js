@@ -20,6 +20,7 @@ const Fiche = Type.Object({
     jobState: Type.Optional(Type.String()),
     startEstimate: Type.Optional(Type.String()),
     reason: Type.Optional(Type.String()),
+    verifyAt: Type.Optional(Type.Number()),
 }, { additionalProperties: false });
 export const contract = defineFeatureContract({
     pluginId: "romeo-models",
@@ -34,6 +35,12 @@ export const contract = defineFeatureContract({
                 projectCode: Type.String(),
                 timeLimit: Type.String(),
                 provider: Type.String(),
+                tunnel: Type.Object({
+                    state: Type.String(),
+                    port: Type.Optional(Type.Integer()),
+                    since: Type.Optional(Type.Number()),
+                    error: Type.Optional(Type.String()),
+                }, { additionalProperties: false }),
                 gateway: Type.Object({
                     running: Type.Boolean(),
                     port: Type.Optional(Type.Integer()),
@@ -83,6 +90,17 @@ export const contract = defineFeatureContract({
             description: "Start the romeollmtool OpenAI-compatible gateway.",
             input: Type.Object({ hours: Type.Integer({ minimum: 1, maximum: 24 }) }, { additionalProperties: false }),
             output: Type.Object({ port: Type.Integer() }, { additionalProperties: false }),
+        },
+        tunnel_restart: {
+            kind: "action",
+            description: "Recreate the SSH tunnel towards the ROMEO gateway.",
+            input: Type.Object({}, { additionalProperties: false }),
+            output: Type.Object({
+                state: Type.String(),
+                port: Type.Optional(Type.Integer()),
+                since: Type.Optional(Type.Number()),
+                error: Type.Optional(Type.String()),
+            }, { additionalProperties: false }),
         },
         gateway_stop: {
             kind: "action",

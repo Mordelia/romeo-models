@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import net from "node:net";
 import { promisify } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { updateConfig } from "openclaw/plugin-sdk/config-mutation";
@@ -41,6 +42,218 @@ export async function ssh(cfg, remote, timeoutMs = 30000) {
 const CATALOG_CMD = 'for f in /apps/romeotools/romeollmtool/catalog/*.yaml "$HOME"/.romeollmtool/configs/*.yaml; do ' +
     '[ -f "$f" ] || continue; echo "@@@ $f"; cat "$f"; done';
 /** Parse the "@@@ path" delimited stream produced by CATALOG_CMD. */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Local port the tunnel must listen on, taken from the gateway URL OpenClaw uses. */
+export function localPort(baseUrl) {
+    try {
+        return Number(new URL(baseUrl).port) || 80;
+    }
+    catch {
+        return 11361;
+    }
+}
+export function portOpen(port, timeoutMs = 1200) {
+    return new Promise((resolve) => {
+        const socket = net.connect({ host: "127.0.0.1", port });
+        const done = (ok) => {
+            socket.destroy();
+            resolve(ok);
+        };
+        socket.setTimeout(timeoutMs);
+        socket.once("connect", () => done(true));
+        socket.once("timeout", () => done(false));
+        socket.once("error", () => done(false));
+    });
+}
+let supervisor = null;
+function publicTunnel() {
+    if (!supervisor)
+        return { state: "down" };
+    const state = { state: supervisor.state, port: supervisor.local };
+    if (supervisor.since)
+        state.since = supervisor.since;
+    if (supervisor.error)
+        state.error = supervisor.error;
+    return state;
+}
+function stopSupervisor() {
+    if (!supervisor)
+        return;
+    if (supervisor.timer)
+        clearInterval(supervisor.timer);
+    if (supervisor.child) {
+        supervisor.child.kill();
+        supervisor.child = null;
+    }
+    supervisor = null;
+}
+async function startTunnel(s) {
+    if (s.busy || s.remote === null)
+        return;
+    s.busy = true;
+    try {
+        if (s.child) {
+            s.child.kill();
+            s.child = null;
+        }
+        s.state = "restarting";
+        s.error = undefined;
+        const args = [
+            "-N",
+            "-o", "BatchMode=yes",
+            "-o", "ExitOnForwardFailure=yes",
+            "-o", "ServerAliveInterval=30",
+            "-o", "ServerAliveCountMax=3",
+            "-o", "ConnectTimeout=8",
+            "-o", "LogLevel=ERROR",
+            "-L", `127.0.0.1:${s.local}:127.0.0.1:${s.remote}`,
+            s.cfg.sshHost,
+        ];
+        const child = spawn("ssh", args, { stdio: ["ignore", "ignore", "pipe"] });
+        s.child = child;
+        let stderr = "";
+        child.stderr?.on("data", (chunk) => {
+            if (stderr.length < 600)
+                stderr += String(chunk);
+        });
+        child.on("exit", (code) => {
+            if (s.child !== child)
+                return;
+            s.child = null;
+            if (s.state === "up" || s.state === "restarting")
+                s.state = "down";
+            s.error = stderr.trim() || `ssh s'est arrêté (${code})`;
+        });
+        for (let i = 0; i < 10; i++) {
+            await sleep(300);
+            if (await portOpen(s.local)) {
+                s.state = "up";
+                s.since = Date.now();
+                s.attempts = 0;
+                s.error = undefined;
+                return;
+            }
+            if (child.exitCode !== null)
+                break;
+        }
+        s.attempts += 1;
+        s.error = stderr.trim() || "le tunnel n'a pas ouvert le port local";
+        s.state = s.attempts >= 4 ? "failed" : "down";
+    }
+    finally {
+        s.busy = false;
+    }
+}
+/**
+ * Keep an SSH tunnel alive towards the ROMEO gateway. The remote port comes from
+ * the caller (already read from gateway.json), so the supervisor never shells out
+ * on its own.
+ */
+export async function ensureTunnel(cfg, remotePort) {
+    const local = localPort(cfg.baseUrl);
+    const key = `${cfg.sshHost}|${local}`;
+    if (!supervisor || supervisor.key !== key) {
+        stopSupervisor();
+        supervisor = {
+            key,
+            cfg,
+            local,
+            remote: remotePort,
+            child: null,
+            state: "down",
+            since: 0,
+            attempts: 0,
+            busy: false,
+            timer: null,
+        };
+        const s = supervisor;
+        s.timer = setInterval(() => {
+            void tickTunnel(s);
+        }, 10000);
+        s.timer.unref?.();
+    }
+    const s = supervisor;
+    s.cfg = cfg;
+    s.remote = remotePort;
+    if (remotePort === null) {
+        if (s.child) {
+            s.child.kill();
+            s.child = null;
+        }
+        s.state = "down";
+        s.error = "gateway arrêtée";
+        return publicTunnel();
+    }
+    if (s.state === "failed")
+        return publicTunnel();
+    if (await portOpen(local)) {
+        if (s.state !== "up") {
+            s.state = "up";
+            s.since = Date.now();
+            s.attempts = 0;
+            s.error = undefined;
+        }
+        return publicTunnel();
+    }
+    if (s.state === "up")
+        s.state = "down";
+    void startTunnel(s);
+    return publicTunnel();
+}
+async function tickTunnel(s) {
+    if (s !== supervisor)
+        return;
+    if (s.remote === null)
+        return;
+    if (await portOpen(s.local)) {
+        if (s.state !== "up") {
+            s.state = "up";
+            s.since = Date.now();
+            s.attempts = 0;
+            s.error = undefined;
+        }
+        return;
+    }
+    if (s.state === "up" || s.state === "restarting")
+        s.state = "down";
+    if (s.attempts >= 4) {
+        s.state = "failed";
+        return;
+    }
+    void startTunnel(s);
+}
+export async function remoteGatewayPort(cfg) {
+    try {
+        const out = await ssh(cfg, `cat "$HOME/.romeollmtool/gateway.json" 2>/dev/null || true`, 15000);
+        const port = Number(/"port": *(\d+)/.exec(out)?.[1] ?? 0);
+        return port || null;
+    }
+    catch {
+        return null;
+    }
+}
+/** Read-only view for `openclaw romeo status`: starts nothing. */
+export async function status(cfg) {
+    const [ready, port, open] = await Promise.all([
+        readReady(cfg),
+        remoteGatewayPort(cfg),
+        portOpen(localPort(cfg.baseUrl)),
+    ]);
+    return {
+        gateway: { running: ready !== null, port: port ?? undefined },
+        tunnel: { state: open ? "up" : "down", port: localPort(cfg.baseUrl) },
+        ready: ready ?? [],
+    };
+}
+/** Force a fresh tunnel after a failure (or after the gateway moved). */
+export async function tunnelRestart(cfg) {
+    const remote = await remoteGatewayPort(cfg);
+    stopSupervisor();
+    return ensureTunnel(cfg, remote);
+}
+export function tunnelStatus() {
+    return publicTunnel();
+}
 export function parseCatalog(stream) {
     const fiches = new Map();
     let path = null;
@@ -139,6 +352,7 @@ function sections(output) {
 const SNAPSHOT_CMD = [
     `echo @@JOBS; squeue -h -u "$USER" -o "%i|%j|%T|%N|%k|%S" 2>/dev/null`,
     `echo @@FAILED; sacct -u "$USER" -S now-1day -n -P -o JobID,JobName,State,ExitCode 2>/dev/null | awk -F"|" '$1 !~ /[.]/ {print $1"|"$2"|"$3"|"$4}' | tail -200`,
+    `echo @@VERIFY; for f in "$HOME"/.romeollmtool/verify/*.json; do [ -f "$f" ] && stat -c "%Y %n" "$f"; done 2>/dev/null || true`,
     `echo @@GATEWAY; cat "$HOME/.romeollmtool/gateway.json" 2>/dev/null || true; echo`,
     `P=$(sed -n 's/.*"port": *\\([0-9]*\\).*/\\1/p' "$HOME/.romeollmtool/gateway.json" 2>/dev/null)`,
     `if [ -n "$P" ]; then K=$(cat "$HOME/.romeollmtool/secrets/gateway.key" 2>/dev/null); curl -s --max-time 3 -H "Authorization: Bearer $K" "http://127.0.0.1:$P/v1/models" || true; fi`,
@@ -155,6 +369,7 @@ export async function snapshot(cfg, providerModels) {
         projectCode: cfg.projectCode,
         timeLimit: cfg.timeLimit,
         provider: cfg.providerId,
+        tunnel: { state: "down" },
         gateway: { running: false, ready: [] },
         fiches: [],
         providerModels: [],
@@ -187,6 +402,12 @@ export async function snapshot(cfg, providerModels) {
         const exit = exitCode && exitCode !== "0:0" ? ` · exit ${exitCode}` : "";
         failed.set(fiche, `${state} · job ${jobId}${exit}`);
     }
+    const verifyTimes = new Map();
+    for (const line of (parts.VERIFY ?? "").split("\n")) {
+        const match = /^(\d+) .*\/([^/]+)\.json$/.exec(line.trim());
+        if (match)
+            verifyTimes.set(match[2], Number(match[1]) * 1000);
+    }
     let gatewayJson = null;
     const rawGateway = (parts.GATEWAY ?? "").trim();
     const firstLine = rawGateway.split("\n")[0] ?? "";
@@ -212,6 +433,7 @@ export async function snapshot(cfg, providerModels) {
     });
     if (gatewayJson && base.gateway.running === false)
         base.gateway.error = "gateway injoignable";
+    base.tunnel = await ensureTunnel(cfg, base.gateway.port ?? null);
     let catalog;
     try {
         catalog = parseCatalog(await ssh(cfg, CATALOG_CMD, 30000));
@@ -222,7 +444,7 @@ export async function snapshot(cfg, providerModels) {
     }
     base.reachable = true;
     base.fiches = [...catalog.entries()]
-        .filter(([, doc]) => cfg.showBlocked || doc.blocked !== true)
+        .filter(([, doc]) => cfg.showBlocked || doc.verified !== "blocked")
         .map(([id, doc]) => {
         const job = jobs.get(id);
         const isReady = ready.includes(id);
@@ -258,6 +480,7 @@ export async function snapshot(cfg, providerModels) {
             jobState: job?.state,
             startEstimate: job?.start && job.start !== "N/A" ? job.start.replace("T", " ").slice(0, 16) : undefined,
             reason: state === "failed" ? failed.get(id) : undefined,
+            verifyAt: verifyTimes.get(id),
         };
         return compact(fiche);
     });

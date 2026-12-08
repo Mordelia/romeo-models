@@ -1,16 +1,17 @@
 {
   "name": "openclaw-plugin-romeo-models",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "private": true,
   "description": "Launch, stop and chat with romeollmtool models on ROMEO from the OpenClaw Control UI.",
   "license": "MIT",
   "scripts": {
-    "build": "tsc -p tsconfig.json && openclaw plugins build",
+    "build": "tsc -p tsconfig.json && esbuild src/index.ts --bundle --platform=node --format=esm --external:openclaw --external:openclaw/* --banner:js=\"import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);\" --outfile=dist/index.js --log-level=warning && openclaw plugins build",
     "validate": "openclaw plugins validate --json",
     "test": "node test/run.mjs",
     "pack": "openclaw plugins pack --json",
-    "postinstall": "node scripts/link-sdk.mjs"
+    "postinstall": "node scripts/link-sdk.mjs",
+    "e2e": "node test/e2e/run.mjs"
   },
   "files": [
     "dist",
@@ -26,7 +27,8 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "playwright-core": "^1.49.0"
   },
   "openclaw": {
     "extensions": [
