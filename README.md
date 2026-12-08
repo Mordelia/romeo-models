@@ -43,7 +43,7 @@ Settings → Advanced → Raw, or `openclaw config patch`:
         enabled: true,
         config: {
           sshHost: "romeo1",
-          projectCode: "<ton_code_projet>",     // your Slurm account, required to launch
+          projectCode: "<ton_code_projet>",  // your Slurm account, required to launch
           timeLimit: "24:00:00",
           tool: "/apps/romeotools/romeollmtool/romeollmtool",
           providerId: "vllm",
