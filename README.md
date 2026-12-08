@@ -97,7 +97,7 @@ Read-only sources, no reimplementation of Slurm logic:
 | Fiches | `catalog/*.yaml` + `~/.romeollmtool/configs/*.yaml`, read over SSH |
 | Job state | `squeue -o "%i\|%j\|%T\|%N\|%k\|%S"` (the job comment carries the fiche id) |
 | Failures | `sacct` over 24 h, with exit code |
-| Ready models | `GET /v1/models` on the gateway, with the key from `~/.romeollmtool` |
+| Ready models | `GET /v1/models` on the gateway, counting only `ready: true` (it lists loading models too) |
 | GPU-hours | `sacct -o JobName,ElapsedRaw,AllocTRES` (`gres/gpu=N` × elapsed) |
 | Projects | `sshare -U -o Account` |
 

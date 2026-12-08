@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { modelId, parseCatalog, parseJobs, readConfig, shellQuote } from "../dist/romeo.js";
+import { modelId, parseCatalog, parseJobs, readConfig, readyFiches, shellQuote } from "../dist/romeo.js";
 
 test("shellQuote survives single quotes", () => {
   assert.equal(shellQuote("plain"), "'plain'");
@@ -54,4 +54,16 @@ test("readConfig applies defaults and ignores wrong types", () => {
   assert.equal(cfg.sshHost, "romeo2");
   assert.equal(cfg.refreshSeconds, 8);
   assert.equal(cfg.providerId, "vllm");
+});
+
+test("readyFiches ignores models the gateway has not loaded yet", () => {
+  const payload = {
+    data: [
+      { id: "Qwen/Qwen3.8-27B", ready: false, fiches: ["qwen3.8-27b-vllm"] },
+      { id: "dsh-deepseek-v4.1-flash-1017-1m", ready: true, fiches: ["dsh-deepseek-v4.1-flash-1017-1m"] },
+    ],
+  };
+  assert.deepEqual(readyFiches(payload), ["dsh-deepseek-v4.1-flash-1017-1m"]);
+  assert.deepEqual(readyFiches({ data: [] }), []);
+  assert.deepEqual(readyFiches({}), []);
 });

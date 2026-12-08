@@ -143,6 +143,12 @@ const SNAPSHOT_CMD = [
     `P=$(sed -n 's/.*"port": *\\([0-9]*\\).*/\\1/p' "$HOME/.romeollmtool/gateway.json" 2>/dev/null)`,
     `if [ -n "$P" ]; then K=$(cat "$HOME/.romeollmtool/secrets/gateway.key" 2>/dev/null); curl -s --max-time 3 -H "Authorization: Bearer $K" "http://127.0.0.1:$P/v1/models" || true; fi`,
 ].join("\n");
+/** /v1/models lists every routed model, ready or not: only `ready: true` counts. */
+export function readyFiches(payload) {
+    if (!Array.isArray(payload?.data))
+        return [];
+    return payload.data.filter((model) => model?.ready === true).flatMap((model) => model.fiches ?? []);
+}
 export async function snapshot(cfg, providerModels) {
     const base = {
         reachable: false,
@@ -193,8 +199,7 @@ export async function snapshot(cfg, providerModels) {
     const modelsRaw = rawGateway.split("\n").slice(1).join("\n").trim();
     let ready = [];
     try {
-        const parsed = JSON.parse(modelsRaw || "{}");
-        ready = Array.isArray(parsed?.data) ? parsed.data.flatMap((m) => m?.fiches ?? []) : [];
+        ready = readyFiches(JSON.parse(modelsRaw || "{}"));
     }
     catch {
         ready = [];

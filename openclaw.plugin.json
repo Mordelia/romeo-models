@@ -2,7 +2,7 @@
   "id": "romeo-models",
   "name": "ROMEO Models",
   "description": "Launch, stop and chat with romeollmtool models on the ROMEO supercomputer.",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "uiCapabilities": [
     "page",
     "navigation"
