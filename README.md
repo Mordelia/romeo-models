@@ -112,6 +112,9 @@ multi-minute check never blocks the UI.
 ## Known limits
 
 - Jobs and the gateway expire after **24 h**; the header shows the remaining time.
+- The first start of a large fiche compiles the engine: 5 to 10 minutes during
+  which the row says `démarrage` (with the elapsed time) and the gateway answers
+  `503 en cours de chargement`. `Ouvrir le chat` only appears once it is `prêt`.
 - `sync_models` **replaces** `models.providers.<providerId>.models` and only
   declares chat-capable fiches. Hand-tuned entries there are regenerated.
 - Vision follows the fiche's `category`: a fiche without `vision` is declared

@@ -252,8 +252,16 @@ function mount(container, context) {
             stateCell.append(el("span", `romeo-state romeo-${fiche.state}`, STATE_LABEL[fiche.state] ?? fiche.state));
             if (fiche.jobId)
                 stateCell.append(el("div", "romeo-sub", `job ${fiche.jobId}`));
-            if (fiche.startEstimate)
-                stateCell.append(el("div", "romeo-sub", `début ${fiche.startEstimate}`));
+            if (fiche.startEstimate && fiche.state === "pending") {
+                stateCell.append(el("div", "romeo-sub", `début estimé ${fiche.startEstimate.slice(11)}`));
+            }
+            if (fiche.startEstimate && fiche.state === "starting") {
+                const started = Date.parse(fiche.startEstimate.replace(" ", "T"));
+                if (Number.isFinite(started)) {
+                    const minutes = Math.max(0, Math.round((Date.now() - started) / 60000));
+                    stateCell.append(el("div", "romeo-sub", `depuis ${minutes} min${minutes >= 5 ? " · compilation du moteur, c'est normal" : ""}`));
+                }
+            }
             if (fiche.reason)
                 stateCell.append(el("div", "romeo-sub", fiche.reason));
             const actions = el("td", "romeo-actions");
