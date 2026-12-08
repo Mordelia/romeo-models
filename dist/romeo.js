@@ -83,6 +83,28 @@ export function modelId(cfg) {
     const name = model.split("/").filter(Boolean).pop() ?? model;
     return name.endsWith(".gguf") ? name.slice(0, -5) : name;
 }
+/** What the fiche actually serves; romeollmtool routes by `task` and `omni`. */
+export function service(doc) {
+    const engine = String(doc.engine ?? "vllm");
+    const section = doc[engine] ?? {};
+    const categories = Array.isArray(doc.category) ? doc.category.map(String) : [];
+    const task = String(section.task ?? "");
+    if (task === "embed")
+        return { chat: false, api: "embeddings" };
+    if (task === "score")
+        return { chat: false, api: "rerank" };
+    if (task === "transcription")
+        return { chat: false, api: "transcription" };
+    if (task === "image")
+        return { chat: false, api: "images" };
+    if (task && task !== "chat")
+        return { chat: false, api: task };
+    if (section.omni === true) {
+        const instruct = categories.some((category) => ["general", "tools", "reasoning"].includes(category));
+        return { chat: instruct, api: instruct ? "chat + tts" : "tts" };
+    }
+    return { chat: true, api: "chat" };
+}
 function maxModelLen(cfg) {
     const args = (cfg[cfg.engine ?? "vllm"]?.extra_args ?? []);
     const index = args.indexOf("--max-model-len");
@@ -224,6 +246,8 @@ export async function snapshot(cfg, providerModels) {
             verified: String(doc.verified ?? "false"),
             categories: Array.isArray(doc.category) ? doc.category.map(String) : [],
             license: String(doc.license ?? ""),
+            chat: service(doc).chat,
+            api: service(doc).api,
             state,
             jobId: job?.jobId,
             jobState: job?.state,
@@ -293,6 +317,7 @@ export async function buildProviderPatch(cfg, fiches, existing = {}) {
     const apiKey = remoteKey || existingKey;
     const seen = new Set();
     const models = [...fiches.entries()]
+        .filter(([, doc]) => service(doc).chat)
         .map(([id, doc]) => {
         const engine = String(doc.engine ?? "vllm");
         const categories = Array.isArray(doc.category) ? doc.category.map(String) : [];

@@ -301,7 +301,10 @@ function mount(container, context) {
                 };
                 actions.append(stopButton);
             }
-            if (fiche.state === "ready") {
+            if (fiche.state === "ready" && !fiche.chat) {
+                actions.append(el("span", "romeo-api", `API ${fiche.api}`));
+            }
+            if (fiche.state === "ready" && fiche.chat) {
                 const chatButton = el("button", "romeo-btn romeo-primary", "Ouvrir le chat");
                 chatButton.onclick = async () => {
                     chatButton.disabled = true;

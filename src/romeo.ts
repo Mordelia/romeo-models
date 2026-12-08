@@ -28,6 +28,8 @@ export type Fiche = {
   verified: string;
   categories: string[];
   license: string;
+  chat: boolean;
+  api: string;
   state: string;
   jobId?: string;
   jobState?: string;
@@ -135,6 +137,24 @@ export function modelId(cfg: Record<string, any>): string {
   if (!model.startsWith("/") && !model.startsWith("~")) return model;
   const name = model.split("/").filter(Boolean).pop() ?? model;
   return name.endsWith(".gguf") ? name.slice(0, -5) : name;
+}
+
+/** What the fiche actually serves; romeollmtool routes by `task` and `omni`. */
+export function service(doc: Record<string, any>): { chat: boolean; api: string } {
+  const engine = String(doc.engine ?? "vllm");
+  const section = doc[engine] ?? {};
+  const categories: string[] = Array.isArray(doc.category) ? doc.category.map(String) : [];
+  const task = String(section.task ?? "");
+  if (task === "embed") return { chat: false, api: "embeddings" };
+  if (task === "score") return { chat: false, api: "rerank" };
+  if (task === "transcription") return { chat: false, api: "transcription" };
+  if (task === "image") return { chat: false, api: "images" };
+  if (task && task !== "chat") return { chat: false, api: task };
+  if (section.omni === true) {
+    const instruct = categories.some((category) => ["general", "tools", "reasoning"].includes(category));
+    return { chat: instruct, api: instruct ? "chat + tts" : "tts" };
+  }
+  return { chat: true, api: "chat" };
 }
 
 function maxModelLen(cfg: Record<string, any>): number {
@@ -280,6 +300,8 @@ export async function snapshot(cfg: RomeoConfig, providerModels: string[]): Prom
       verified: String(doc.verified ?? "false"),
       categories: Array.isArray(doc.category) ? doc.category.map(String) : [],
       license: String(doc.license ?? ""),
+      chat: service(doc).chat,
+      api: service(doc).api,
       state,
       jobId: job?.jobId,
       jobState: job?.state,
@@ -367,6 +389,7 @@ export async function buildProviderPatch(
   const apiKey = remoteKey || existingKey;
   const seen = new Set<string>();
   const models = [...fiches.entries()]
+    .filter(([, doc]) => service(doc).chat)
     .map(([id, doc]) => {
       const engine = String(doc.engine ?? "vllm");
       const categories: string[] = Array.isArray(doc.category) ? doc.category.map(String) : [];

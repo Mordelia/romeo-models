@@ -15,6 +15,8 @@ type Fiche = {
   verified: string;
   categories: string[];
   license: string;
+  chat: boolean;
+  api: string;
   state: string;
   jobId?: string;
   jobState?: string;
@@ -337,7 +339,10 @@ function mount(container: HTMLElement, context: any) {
         actions.append(stopButton);
       }
 
-      if (fiche.state === "ready") {
+      if (fiche.state === "ready" && !fiche.chat) {
+        actions.append(el("span", "romeo-api", `API ${fiche.api}`));
+      }
+      if (fiche.state === "ready" && fiche.chat) {
         const chatButton = el("button", "romeo-btn romeo-primary", "Ouvrir le chat");
         chatButton.onclick = async () => {
           chatButton.disabled = true;

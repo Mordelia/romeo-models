@@ -13,6 +13,8 @@ const Fiche = Type.Object({
     verified: Type.String(),
     categories: Type.Array(Type.String()),
     license: Type.String(),
+    chat: Type.Boolean(),
+    api: Type.String(),
     state: Type.String(),
     jobId: Type.Optional(Type.String()),
     jobState: Type.Optional(Type.String()),

@@ -76,6 +76,9 @@ support (the effort level is forwarded through `chat_template_kwargs`).
 
 Per row: `Lancer` / `Relancer`, `2ᵉ instance` (load balancing on a model that is
 already served), `Annuler`, `Logs` (auto-refreshing every 2 s), `Vérifier`.
+`Ouvrir le chat` only appears for chat-capable fiches: an embedding, rerank, STT,
+TTS or image fiche shows the API it serves instead (`API embeddings`, …), because
+the gateway refuses `/v1/chat/completions` on those.
 
 **Options avancées** sets the wall time and an optional Slurm reservation for
 the next launches. **Arrêter la gateway** asks for confirmation and keeps the
@@ -109,8 +112,8 @@ multi-minute check never blocks the UI.
 ## Known limits
 
 - Jobs and the gateway expire after **24 h**; the header shows the remaining time.
-- `sync_models` **replaces** `models.providers.<providerId>.models`. Hand-tuned
-  entries there are regenerated from the fiches.
+- `sync_models` **replaces** `models.providers.<providerId>.models` and only
+  declares chat-capable fiches. Hand-tuned entries there are regenerated.
 - Vision follows the fiche's `category`: a fiche without `vision` is declared
   `input: ["text"]`. Fix the fiche, then sync again.
 - `contextWindow` is capped at 131 072 tokens on purpose; a 1M-token budget
