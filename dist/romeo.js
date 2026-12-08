@@ -1,0 +1,389 @@
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { parse as parseYaml } from "yaml";
+const exec = promisify(execFile);
+const DEFAULTS = {
+    sshHost: "romeo1",
+    projectCode: "",
+    timeLimit: "24:00:00",
+    tool: "/apps/romeotools/romeollmtool/romeollmtool",
+    providerId: "vllm",
+    baseUrl: "http://127.0.0.1:11361/v1",
+    refreshSeconds: 8,
+    showBlocked: false,
+};
+export function readConfig(raw) {
+    const cfg = { ...DEFAULTS };
+    for (const key of Object.keys(DEFAULTS)) {
+        const value = raw?.[key];
+        if (value === undefined || value === null)
+            continue;
+        if (typeof value === typeof DEFAULTS[key])
+            cfg[key] = value;
+    }
+    return cfg;
+}
+/** Single-quote a value for a POSIX shell, used because the remote side runs through ssh. */
+export function shellQuote(value) {
+    return "'" + value.replace(/'/g, `'\\''`) + "'";
+}
+async function run(command, args, options = {}) {
+    const { stdout } = await exec(command, args, {
+        timeout: options.timeoutMs ?? 30000,
+        maxBuffer: 8 * 1024 * 1024,
+    });
+    return stdout;
+}
+/** execFile has no stdin option, and `openclaw config patch --stdin` needs one. */
+function runWithInput(command, args, input, timeoutMs = 30000) {
+    return new Promise((resolve, reject) => {
+        const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+        let stdout = "";
+        let stderr = "";
+        const timer = setTimeout(() => {
+            child.kill("SIGKILL");
+            reject(new Error(`timeout après ${timeoutMs} ms`));
+        }, timeoutMs);
+        child.stdout.on("data", (chunk) => (stdout += chunk));
+        child.stderr.on("data", (chunk) => (stderr += chunk));
+        child.on("error", (error) => {
+            clearTimeout(timer);
+            reject(error);
+        });
+        child.on("close", (code) => {
+            clearTimeout(timer);
+            if (code === 0)
+                resolve(stdout);
+            else
+                reject(new Error(stderr.trim() || `exit ${code}`));
+        });
+        child.stdin.end(input);
+    });
+}
+export async function ssh(cfg, remote, timeoutMs = 30000) {
+    return run("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR", cfg.sshHost, remote], { timeoutMs });
+}
+const CATALOG_CMD = 'for f in /apps/romeotools/romeollmtool/catalog/*.yaml "$HOME"/.romeollmtool/configs/*.yaml; do ' +
+    '[ -f "$f" ] || continue; echo "@@@ $f"; cat "$f"; done';
+/** Parse the "@@@ path" delimited stream produced by CATALOG_CMD. */
+export function parseCatalog(stream) {
+    const fiches = new Map();
+    let path = null;
+    let buffer = [];
+    const flush = () => {
+        if (path === null)
+            return;
+        const id = path.split("/").pop().replace(/\.yaml$/, "");
+        try {
+            const doc = parseYaml(buffer.join("\n"));
+            if (doc && typeof doc === "object")
+                fiches.set(id, { ...doc, id });
+        }
+        catch {
+            // A malformed fiche must not hide the rest of the catalog.
+        }
+    };
+    for (const line of stream.split("\n")) {
+        if (line.startsWith("@@@ ")) {
+            flush();
+            path = line.slice(4).trim();
+            buffer = [];
+        }
+        else {
+            buffer.push(line);
+        }
+    }
+    flush();
+    return fiches;
+}
+/** Mirrors engines/common.py::model_id so the plugin and romeollmtool agree on the served name. */
+export function modelId(cfg) {
+    const engine = cfg.engine ?? "vllm";
+    const section = cfg[engine] ?? {};
+    if (section.served_model_name)
+        return String(section.served_model_name);
+    const model = String(section.model ?? "");
+    if (!model.startsWith("/") && !model.startsWith("~"))
+        return model;
+    const name = model.split("/").filter(Boolean).pop() ?? model;
+    return name.endsWith(".gguf") ? name.slice(0, -5) : name;
+}
+function maxModelLen(cfg) {
+    const args = (cfg[cfg.engine ?? "vllm"]?.extra_args ?? []);
+    const index = args.indexOf("--max-model-len");
+    const value = index >= 0 ? Number(args[index + 1]) : NaN;
+    return Number.isFinite(value) && value > 0 ? value : 131072;
+}
+export function parseJobs(section) {
+    const jobs = new Map();
+    for (const line of section.split("\n")) {
+        const [jobId, name, state, node, comment, start] = line.split("|");
+        if (!jobId || !name)
+            continue;
+        const fiche = /;id=([^;]+)/.exec(comment ?? "")?.[1] ?? name.replace(/^romeollmtool-/, "");
+        jobs.set(fiche, { jobId, fiche, state: state ?? "", node: node ?? "", start: start ?? "" });
+    }
+    return jobs;
+}
+function sections(output) {
+    const result = {};
+    let current = "";
+    for (const line of output.split("\n")) {
+        const marker = /^@@([A-Z]+)$/.exec(line.trim());
+        if (marker) {
+            current = marker[1];
+            result[current] = "";
+            continue;
+        }
+        result[current] = (result[current] ?? "") + line + "\n";
+    }
+    return result;
+}
+const SNAPSHOT_CMD = [
+    `echo @@JOBS; squeue -h -u "$USER" -o "%i|%j|%T|%N|%k|%S" 2>/dev/null`,
+    `echo @@FAILED; sacct -u "$USER" -S now-1day -n -P -o JobID,JobName,State 2>/dev/null | awk -F"|" '$1 !~ /[.]/ {print $1"|"$2"|"$3}' | tail -200`,
+    `echo @@GATEWAY; cat "$HOME/.romeollmtool/gateway.json" 2>/dev/null || true; echo`,
+    `P=$(sed -n 's/.*"port": *\\([0-9]*\\).*/\\1/p' "$HOME/.romeollmtool/gateway.json" 2>/dev/null)`,
+    `if [ -n "$P" ]; then K=$(cat "$HOME/.romeollmtool/secrets/gateway.key" 2>/dev/null); curl -s --max-time 3 -H "Authorization: Bearer $K" "http://127.0.0.1:$P/v1/models" || true; fi`,
+]
+    .map((part) => part.replace(/;\s*$/, ""))
+    .join("; ");
+function openclawCli() {
+    const explicit = process.env.OPENCLAW_CLI;
+    if (explicit)
+        return [process.execPath, explicit];
+    const argv1 = process.argv[1];
+    if (argv1 && /openclaw/i.test(argv1))
+        return [process.execPath, argv1];
+    return ["openclaw"];
+}
+/** Model refs already declared in models.providers.<id>.models, read through the CLI. */
+let providerCache = { at: 0, provider: "", value: [] };
+export async function readProviderModels(cfg) {
+    // Spawning the CLI costs ~1 s; the UI polls every few seconds, so cache it.
+    if (providerCache.provider === cfg.providerId && Date.now() - providerCache.at < 30000) {
+        return providerCache.value;
+    }
+    try {
+        const [command, ...args] = openclawCli();
+        const stdout = await run(command, [...args, "config", "get", `models.providers.${cfg.providerId}.models`], {
+            timeoutMs: 20000,
+        });
+        const models = JSON.parse(stdout);
+        const value = Array.isArray(models) ? models.map((m) => String(m?.id ?? "")).filter(Boolean) : [];
+        providerCache = { at: Date.now(), provider: cfg.providerId, value };
+        return value;
+    }
+    catch {
+        return [];
+    }
+}
+export async function snapshot(cfg) {
+    const base = {
+        reachable: false,
+        projectCode: cfg.projectCode,
+        timeLimit: cfg.timeLimit,
+        provider: cfg.providerId,
+        gateway: { running: false, ready: [] },
+        fiches: [],
+        providerModels: [],
+    };
+    let output;
+    try {
+        const [remote, providerModels] = await Promise.all([
+            ssh(cfg, SNAPSHOT_CMD, 30000),
+            readProviderModels(cfg),
+        ]);
+        output = remote;
+        base.providerModels = providerModels;
+    }
+    catch (error) {
+        base.error = error instanceof Error ? error.message : String(error);
+        return base;
+    }
+    const parts = sections(output);
+    const jobs = parseJobs(parts.JOBS ?? "");
+    const failed = new Map();
+    for (const line of (parts.FAILED ?? "").split("\n")) {
+        const [jobId, name, state] = line.split("|");
+        if (!jobId || !name)
+            continue;
+        const fiche = name.replace(/^romeollmtool-/, "");
+        if (/^(FAILED|CANCELLED|TIMEOUT|NODE_FAIL|OUT_OF_MEMORY)/.test(state ?? ""))
+            failed.set(fiche, `${state} (${jobId})`);
+    }
+    let gatewayJson = null;
+    const rawGateway = (parts.GATEWAY ?? "").trim();
+    const firstLine = rawGateway.split("\n")[0] ?? "";
+    try {
+        gatewayJson = firstLine.startsWith("{") ? JSON.parse(firstLine) : null;
+    }
+    catch {
+        gatewayJson = null;
+    }
+    const modelsRaw = rawGateway.split("\n").slice(1).join("\n").trim();
+    let ready = [];
+    try {
+        const parsed = JSON.parse(modelsRaw || "{}");
+        ready = Array.isArray(parsed?.data) ? parsed.data.flatMap((m) => m?.fiches ?? []) : [];
+    }
+    catch {
+        ready = [];
+    }
+    base.gateway = compact({
+        running: ready.length > 0 || modelsRaw.startsWith("{"),
+        port: gatewayJson?.port,
+        expiresAt: gatewayJson?.expires_at,
+        ready,
+    });
+    if (gatewayJson && base.gateway.running === false)
+        base.gateway.error = "gateway injoignable";
+    let catalog;
+    try {
+        catalog = parseCatalog(await ssh(cfg, CATALOG_CMD, 30000));
+    }
+    catch (error) {
+        base.error = error instanceof Error ? error.message : String(error);
+        return base;
+    }
+    base.reachable = true;
+    base.fiches = [...catalog.entries()]
+        .filter(([, doc]) => cfg.showBlocked || doc.blocked !== true)
+        .map(([id, doc]) => {
+        const job = jobs.get(id);
+        const isReady = ready.includes(id);
+        const engine = String(doc.engine ?? "vllm");
+        const section = doc[engine] ?? {};
+        const state = job
+            ? job.state === "PENDING"
+                ? "pending"
+                : isReady
+                    ? "ready"
+                    : "starting"
+            : failed.has(id)
+                ? "failed"
+                : "stopped";
+        const fiche = {
+            id,
+            name: String(doc.display_name ?? id),
+            engine,
+            model: String(section.model ?? ""),
+            servedName: modelId(doc),
+            nodes: Number(doc.slurm?.nodes ?? 1),
+            gpus: Number(doc.slurm?.gpus ?? 1),
+            memory: String(doc.slurm?.memory ?? ""),
+            verified: String(doc.verified ?? "false"),
+            categories: Array.isArray(doc.category) ? doc.category.map(String) : [],
+            license: String(doc.license ?? ""),
+            state,
+            jobId: job?.jobId,
+            jobState: job?.state,
+            startEstimate: job?.start && job.start !== "N/A" ? job.start.replace("T", " ").slice(0, 16) : undefined,
+            reason: state === "failed" ? failed.get(id) : undefined,
+        };
+        return compact(fiche);
+    });
+    base.fiches.sort((a, b) => a.name.localeCompare(b.name));
+    return base;
+}
+/** TypeBox rejects explicit undefined for optional keys, so drop them before returning. */
+function compact(value) {
+    for (const key of Object.keys(value))
+        if (value[key] === undefined)
+            delete value[key];
+    return value;
+}
+function jobIdFrom(stdout) {
+    return /job\s+(\d+)/i.exec(stdout)?.[1] ?? /\b(\d{5,})\b/.exec(stdout)?.[1] ?? "";
+}
+export async function launch(cfg, fiche, projectCode, timeLimit) {
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(projectCode))
+        throw new Error("code projet invalide");
+    // --no-wait: the UI must return as soon as Slurm accepted the job, not after the model loads.
+    const remote = [cfg.tool, "launch", fiche, "--project-code", projectCode, "--time", timeLimit, "--no-wait"]
+        .map(shellQuote)
+        .join(" ");
+    const stdout = await ssh(cfg, remote, 60000);
+    return { jobId: jobIdFrom(stdout) };
+}
+export async function stop(cfg, jobId) {
+    await ssh(cfg, [cfg.tool, "stop", jobId].map(shellQuote).join(" "), 30000);
+    return { ok: true };
+}
+export async function gateway_start(cfg, hours) {
+    const current = await ssh(cfg, `cat "$HOME/.romeollmtool/gateway.json" 2>/dev/null || true`, 15000);
+    if (current.trim()) {
+        try {
+            const state = JSON.parse(current.trim().split("\n")[0]);
+            if (state?.expires_at > Date.now() / 1000)
+                return { port: Number(state.port) };
+        }
+        catch {
+            // fall through and start a fresh gateway
+        }
+    }
+    await ssh(cfg, [cfg.tool, "gateway", "start", "--hours", String(hours)].map(shellQuote).join(" "), 90000);
+    const after = await ssh(cfg, `cat "$HOME/.romeollmtool/gateway.json"`, 15000);
+    const port = Number(/"port": *(\d+)/.exec(after)?.[1] ?? 0);
+    return { port };
+}
+export async function logs(cfg, jobId, lines) {
+    const remote = [cfg.tool, "logs", jobId, "-n", String(lines)].map(shellQuote).join(" ");
+    return { text: await ssh(cfg, remote, 30000) };
+}
+/** Build the models.providers entry for every fiche, keeping the existing baseUrl/apiKey. */
+export async function buildProviderPatch(cfg, fiches) {
+    const [command, ...args] = openclawCli();
+    let existing = {};
+    try {
+        existing = JSON.parse(await run(command, [...args, "config", "get", `models.providers.${cfg.providerId}`], { timeoutMs: 20000 }));
+    }
+    catch {
+        existing = {};
+    }
+    const remoteKey = (await ssh(cfg, `cat "$HOME/.romeollmtool/secrets/gateway.key"`, 15000)).trim();
+    // `openclaw config get` redacts secrets, so never copy its apiKey back into the config.
+    const existingKey = typeof existing?.apiKey === "string" && !existing.apiKey.startsWith("__OPENCLAW") ? existing.apiKey : "";
+    const apiKey = remoteKey || existingKey;
+    const seen = new Set();
+    const models = [...fiches.entries()]
+        .map(([id, doc]) => {
+        const engine = String(doc.engine ?? "vllm");
+        const categories = Array.isArray(doc.category) ? doc.category.map(String) : [];
+        // The fiche may advertise 1M tokens; a client budget that large floods the KV cache.
+        const contextWindow = Math.min(maxModelLen(doc), 131072);
+        return {
+            id: modelId(doc),
+            name: String(doc.display_name ?? id),
+            reasoning: categories.includes("reasoning"),
+            input: categories.includes("vision") ? ["text", "image"] : ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow,
+            maxTokens: Math.min(32768, Math.floor(contextWindow / 4)),
+        };
+    })
+        // Two fiches can serve the same model id (several engines): keep the first declaration.
+        .filter((model) => !seen.has(model.id) && (seen.add(model.id), true));
+    return {
+        models: {
+            mode: "merge",
+            providers: {
+                [cfg.providerId]: {
+                    baseUrl: existing?.baseUrl ?? cfg.baseUrl,
+                    apiKey,
+                    api: "openai-completions",
+                    timeoutSeconds: 600,
+                    models,
+                },
+            },
+        },
+    };
+}
+export async function sync_models(cfg) {
+    const catalog = parseCatalog(await ssh(cfg, CATALOG_CMD, 30000));
+    const patch = await buildProviderPatch(cfg, catalog);
+    const [command, ...args] = openclawCli();
+    // The models array can shrink, so replace it explicitly instead of merging element by element.
+    await runWithInput(command, [...args, "config", "patch", "--stdin", "--replace-path", `models.providers.${cfg.providerId}.models`], JSON.stringify(patch));
+    return { count: patch.models.providers[cfg.providerId].models.length, provider: cfg.providerId };
+}

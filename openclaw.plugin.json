@@ -1,0 +1,53 @@
+{
+  "id": "romeo-models",
+  "name": "ROMEO Models",
+  "description": "Launch, stop and chat with romeollmtool models on the ROMEO supercomputer.",
+  "version": "0.1.0",
+  "uiCapabilities": [
+    "page",
+    "navigation"
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "uiHints": {
+    "sshHost": {
+      "label": "SSH host"
+    },
+    "projectCode": {
+      "label": "Slurm project code"
+    },
+    "timeLimit": {
+      "label": "Job wall time"
+    },
+    "tool": {
+      "label": "romeollmtool path"
+    },
+    "providerId": {
+      "label": "OpenClaw provider id"
+    },
+    "baseUrl": {
+      "label": "Gateway base URL"
+    },
+    "refreshSeconds": {
+      "label": "Refresh (seconds)"
+    },
+    "showBlocked": {
+      "label": "Show blocked fiches"
+    }
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "controlUi": {
+    "entry": "dist/control-ui/86087a3b13b4b518996b7f994e8a4716fedff79a757eb23ef437fad0e84dc546/index.js",
+    "styles": [
+      "dist/control-ui/86087a3b13b4b518996b7f994e8a4716fedff79a757eb23ef437fad0e84dc546/index.css"
+    ]
+  },
+  "contracts": {
+    "tools": []
+  }
+}
