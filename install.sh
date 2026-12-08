@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "Node.js 20 or later is required." >&2
+  echo "Node.js 24.16 or later is required by OpenClaw." >&2
   exit 1
 fi
 if ! command -v openclaw >/dev/null 2>&1; then

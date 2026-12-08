@@ -10,7 +10,7 @@ Fiches can be created, duplicated and edited from a form with a live YAML previe
 
 ## Install
 
-On the computer that runs OpenClaw, with Node.js 20 or later and once `ssh -o BatchMode=yes romeo1 true` works (key without passphrase, because the plugin opens the tunnel from the Gateway process):
+On the computer that runs OpenClaw, with Node.js 24.16 or later (OpenClaw's requirement) and once `ssh -o BatchMode=yes romeo1 true` works (key without passphrase, because the plugin opens the tunnel from the Gateway process):
 
 ```bash
 git clone https://github.com/Mordelia/romeo-models.git ~/romeo-models && ~/romeo-models/install.sh
