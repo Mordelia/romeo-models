@@ -5,9 +5,9 @@ models on the ROMEO supercomputer, without leaving the OpenClaw Control UI.
 
 The page lists every launchable fiche with its **live** state
 (`arrêté / en file / démarrage / prêt / échec`), starts and cancels Slurm jobs,
-starts the OpenAI-compatible gateway, and opens a chat docked beside the page on
-the model you just launched. No agent is involved: every action is a plain
-deterministic call to `romeollmtool`.
+starts the OpenAI-compatible gateway, verifies a fiche, shows GPU-hours, and
+opens a chat docked beside the page on the model you just launched. No agent is
+involved: every action is a plain deterministic call to `romeollmtool`.
 
 ## Requirements
 
@@ -27,7 +27,7 @@ deterministic call to `romeollmtool`.
 From a local checkout:
 
 ```bash
-npm install --legacy-peer-deps
+npm install --legacy-peer-deps   # links the host's openclaw SDK (postinstall)
 npm run build
 openclaw plugins install . --force
 ```
@@ -64,42 +64,59 @@ Settings → Advanced → Raw, or `openclaw config patch`:
 `providerId: "vllm"` is intentional: it keeps OpenClaw's DeepSeek V4 thinking
 support (the effort level is forwarded through `chat_template_kwargs`).
 
-## First run
+## Using the page
 
 1. Open the Control UI, click **ROMEO** in the sidebar.
-2. **Synchroniser les modèles** declares every fiche in
+2. Pick your **Slurm account** in the header (the list comes from `sshare`).
+3. **Synchroniser les modèles** declares every fiche in
    `models.providers.<providerId>.models` (it reads the fiches, keeps your
    `baseUrl`/`apiKey`, and replaces the model list).
-3. **Démarrer la gateway** if the header says it is stopped.
-4. **Lancer** a fiche, watch it move to `prêt`, then **Ouvrir le chat**.
+4. **Démarrer la gateway** if the header says it is stopped.
+5. **Lancer** a fiche, watch it move to `prêt`, then **Ouvrir le chat**.
 
-`Annuler` cancels the job, `Logs` tails it.
+Per row: `Lancer` / `Relancer`, `2ᵉ instance` (load balancing on a model that is
+already served), `Annuler`, `Logs` (auto-refreshing every 2 s), `Vérifier`.
+
+**Options avancées** sets the wall time and an optional Slurm reservation for
+the next launches. **Arrêter la gateway** asks for confirmation and keeps the
+running jobs (`--keep-jobs`).
+
+The header shows the gateway port, its remaining lifetime, and the GPU-hours of
+the last 7 days (`sacct`). A toast appears when a job becomes `prêt`; if the
+browser already granted notification permission, a system notification follows.
 
 ## How it works
 
-Three read-only sources, no reimplementation of Slurm logic:
+Read-only sources, no reimplementation of Slurm logic:
 
 | Data | Source |
 |---|---|
 | Fiches | `catalog/*.yaml` + `~/.romeollmtool/configs/*.yaml`, read over SSH |
 | Job state | `squeue -o "%i\|%j\|%T\|%N\|%k\|%S"` (the job comment carries the fiche id) |
+| Failures | `sacct` over 24 h, with exit code |
 | Ready models | `GET /v1/models` on the gateway, with the key from `~/.romeollmtool` |
+| GPU-hours | `sacct -o JobName,ElapsedRaw,AllocTRES` (`gres/gpu=N` × elapsed) |
+| Projects | `sshare -U -o Account` |
 
 Actions shell out to the romeollmtool CLI (`launch --no-wait`, `stop`,
-`gateway start`, `logs`). `sync_models` writes the provider block with
-`openclaw config patch`.
+`gateway start|stop`, `logs`, `verify`). `verify` runs detached on the login
+node (`nohup`) and the page polls `~/.romeollmtool/verify/<fiche>.json`, so a
+multi-minute check never blocks the UI.
+
+`sync_models` writes the provider block with `openclaw config patch
+--replace-path`.
 
 ## Known limits
 
 - Jobs and the gateway expire after **24 h**; the header shows the remaining time.
-- `sync_models` **replaces** `models.providers.<providerId>.models`. If you had
-  hand-tuned entries there, they are regenerated from the fiches.
+- `sync_models` **replaces** `models.providers.<providerId>.models`. Hand-tuned
+  entries there are regenerated from the fiches.
 - Vision follows the fiche's `category`: a fiche without `vision` is declared
   `input: ["text"]`. Fix the fiche, then sync again.
 - `contextWindow` is capped at 131 072 tokens on purpose; a 1M-token budget
   floods the vLLM KV cache.
-- Only the gateway *start* is exposed. Stopping it cancels every romeollmtool
-  job, so it stays out of the UI for now.
+- `Vérifier` runs a **real** job (up to one hour, stopped at the end). It is
+  confirmed first, and the report lands in `~/.romeollmtool/verify/`.
 - Plugin APIs are experimental. `compat.pluginApi` pins the tested host version.
 
 ## Tests
@@ -109,31 +126,31 @@ npm test          # parsing, quoting, model id, config defaults
 openclaw plugins validate
 ```
 
-The tests cover the pure functions. Slurm and SSH are only exercised for real by
-launching a small fiche (`gemma4-e4b-sglang`, one GPU) and cancelling it.
+The unit tests cover the pure functions. Slurm and SSH are exercised for real by
+launching a small fiche (`gemma4-e4b-sglang`, one GPU), cancelling it, and
+running `verify` on it.
 
 ## Roadmap
 
-**v1.1 — comfort**
-- Notify (and refresh the page) when a job becomes `prêt`, using the gateway's
-  `onEvent` instead of polling.
-- Per-fiche launch options (time, reservation) behind an advanced toggle.
-- Real failure details from `sacct` (`FAILED`, `OUT_OF_MEMORY`, `TIMEOUT`) and a
-  one-click retry.
-- Guard against accidental double launches: warn when a fiche already has a job.
+**v1.1 — done**
+- Adaptive refresh (5 s while a job is pending/starting, 15 s otherwise) plus a
+  toast and an optional browser notification when a fiche becomes `prêt`.
+- Per-launch wall time and reservation behind **Options avancées**.
+- Failure details from `sacct` (state, job id, exit code) and one-click **Relancer**.
+- Explicit `2ᵉ instance` for a model that is already served.
 
-**v1.2 — operations**
-- Project-code picker (`sshare`) instead of a free-text field.
-- Streaming logs and a `verify` button.
-- `stats` (GPU-hours per fiche) in the header.
-- Stop the gateway behind an explicit confirmation.
+**v1.2 — done**
+- Slurm account picker from `sshare`.
+- Auto-refreshing logs and a detached `verify` with a live report.
+- GPU-hours of the last 7 days in the header.
+- Gateway stop behind a confirmation, with `--keep-jobs`.
 
-**v2 — integration**
+**v2 — next**
 - `openclaw romeo` CLI (`sync`, `status`) for scripted setups and CI.
-- Auto-sync when the catalog changes, and a provider entry per fiche without
-  touching the user's other models.
+- Auto-sync when the catalog changes.
 - Fiche editor (the YAML schema is documented) and catalogue contribution.
 - Multi-user: per-request SSH identity instead of the gateway owner's key.
+- Event-driven readiness through a plugin service instead of polling.
 
 **Technical debt to pay early**
 - Replace the `openclaw config patch` subprocess with the gateway config RPC.

@@ -10,10 +10,17 @@ export default defineFeaturePlugin({
     const config = () => romeo.readConfig(api.pluginConfig);
     return {
       catalog: () => romeo.snapshot(config()),
-      launch: ({ fiche, projectCode, timeLimit }) => romeo.launch(config(), fiche, projectCode, timeLimit),
+      projects: () => romeo.projects(config()),
+      stats: ({ days }) => romeo.stats(config(), days),
+      launch: ({ fiche, projectCode, timeLimit, reservation }) =>
+        romeo.launch(config(), fiche, projectCode, timeLimit, reservation),
       stop: ({ jobId }) => romeo.stop(config(), jobId),
       gateway_start: ({ hours }) => romeo.gateway_start(config(), hours),
+      gateway_stop: ({ keepJobs }) => romeo.gateway_stop(config(), keepJobs),
       logs: ({ jobId, lines }) => romeo.logs(config(), jobId, lines),
+      verify_start: ({ fiche, projectCode, timeLimit }) =>
+        romeo.verify_start(config(), fiche, projectCode, timeLimit),
+      verify_status: ({ fiche }) => romeo.verify_status(config(), fiche),
       sync_models: () => romeo.sync_models(config()),
     };
   },

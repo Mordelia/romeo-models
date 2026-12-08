@@ -156,3 +156,29 @@
   font-size: 0.78rem;
   white-space: pre-wrap;
 }
+
+.romeo-advanced {
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 0.85rem;
+}
+
+.romeo-advanced summary {
+  cursor: pointer;
+  opacity: 0.8;
+}
+
+.romeo-advanced-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 0 4px;
+}
+
+.romeo-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}

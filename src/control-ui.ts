@@ -3,6 +3,25 @@ import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { contract } from "./contract.js";
 import "./control-ui.css";
 
+type Fiche = {
+  id: string;
+  name: string;
+  engine: string;
+  model: string;
+  servedName: string;
+  nodes: number;
+  gpus: number;
+  memory: string;
+  verified: string;
+  categories: string[];
+  license: string;
+  state: string;
+  jobId?: string;
+  jobState?: string;
+  startEstimate?: string;
+  reason?: string;
+};
+
 type Snapshot = {
   reachable: boolean;
   error?: string;
@@ -10,26 +29,11 @@ type Snapshot = {
   timeLimit: string;
   provider: string;
   gateway: { running: boolean; port?: number; expiresAt?: number; ready: string[]; error?: string };
-  fiches: Array<{
-    id: string;
-    name: string;
-    engine: string;
-    model: string;
-    servedName: string;
-    nodes: number;
-    gpus: number;
-    memory: string;
-    verified: string;
-    categories: string[];
-    license: string;
-    state: string;
-    jobId?: string;
-    jobState?: string;
-    startEstimate?: string;
-    reason?: string;
-  }>;
+  fiches: Fiche[];
   providerModels: string[];
 };
+
+type Stats = { days: number; totalGpuHours: number; byFiche: Array<{ fiche: string; gpuHours: number; jobs: number }> };
 
 const STATE_LABEL: Record<string, string> = {
   stopped: "arrêté",
@@ -40,6 +44,8 @@ const STATE_LABEL: Record<string, string> = {
 };
 const STATE_ORDER: Record<string, number> = { ready: 0, starting: 1, pending: 2, failed: 3, stopped: 4 };
 const CODE_KEY = "romeo-models.projectCode";
+const TIME_KEY = "romeo-models.timeLimit";
+const RESA_KEY = "romeo-models.reservation";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) {
   const node = document.createElement(tag);
@@ -58,10 +64,13 @@ function mount(container: HTMLElement, context: any) {
   const feature = createFeatureClient(contract, context.host);
   let presented: boolean = context.presented;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let statsTimer: ReturnType<typeof setInterval> | null = null;
   let snapshot: Snapshot | null = null;
+  let stats: Stats | null = null;
   let search = "";
   let category = "";
   let busy = false;
+  const previous = new Map<string, string>();
 
   const root = el("section", "romeo-page");
   const head = el("header", "romeo-head");
@@ -69,15 +78,35 @@ function mount(container: HTMLElement, context: any) {
   const status = el("p", "romeo-status", "connexion…");
   const controls = el("div", "romeo-controls");
 
-  const codeInput = el("input", "romeo-code") as HTMLInputElement;
-  codeInput.placeholder = "code projet";
-  codeInput.setAttribute("aria-label", "Code projet Slurm");
-  codeInput.value = localStorage.getItem(CODE_KEY) ?? "";
-  codeInput.oninput = () => localStorage.setItem(CODE_KEY, codeInput.value.trim());
+  const projectSelect = el("select", "romeo-code") as HTMLSelectElement;
+  projectSelect.setAttribute("aria-label", "Code projet Slurm");
+  projectSelect.onchange = () => localStorage.setItem(CODE_KEY, projectSelect.value);
+  const projectInput = el("input", "romeo-code") as HTMLInputElement;
+  projectInput.placeholder = "code projet";
+  projectInput.setAttribute("aria-label", "Code projet Slurm");
+  projectInput.value = localStorage.getItem(CODE_KEY) ?? "";
+  projectInput.oninput = () => localStorage.setItem(CODE_KEY, projectInput.value.trim());
+
+  const advanced = el("details", "romeo-advanced");
+  advanced.append(el("summary", undefined, "Options avancées"));
+  const advancedBody = el("div", "romeo-advanced-body");
+  const timeInput = el("input", "romeo-code") as HTMLInputElement;
+  timeInput.placeholder = "durée (24:00:00)";
+  timeInput.setAttribute("aria-label", "Durée du job");
+  timeInput.value = localStorage.getItem(TIME_KEY) ?? "";
+  timeInput.oninput = () => localStorage.setItem(TIME_KEY, timeInput.value.trim());
+  const resaInput = el("input", "romeo-code") as HTMLInputElement;
+  resaInput.placeholder = "réservation (optionnel)";
+  resaInput.setAttribute("aria-label", "Réservation Slurm");
+  resaInput.value = localStorage.getItem(RESA_KEY) ?? "";
+  resaInput.oninput = () => localStorage.setItem(RESA_KEY, resaInput.value.trim());
+  advancedBody.append(timeInput, resaInput);
+  advanced.append(advancedBody);
 
   const gatewayButton = el("button", "romeo-btn", "Démarrer la gateway");
+  const gatewayStopButton = el("button", "romeo-btn", "Arrêter la gateway");
   const syncButton = el("button", "romeo-btn", "Synchroniser les modèles");
-  controls.append(codeInput, gatewayButton, syncButton);
+  controls.append(projectSelect, projectInput, advanced, gatewayButton, gatewayStopButton, syncButton);
 
   const banner = el("p", "romeo-banner");
   banner.hidden = true;
@@ -100,26 +129,30 @@ function mount(container: HTMLElement, context: any) {
 
   const table = el("table", "romeo-table");
   const tbody = el("tbody");
-  table.append(
-    el("thead"),
-    tbody,
-  );
+  const thead = el("thead");
   const headerRow = el("tr");
-  for (const label of ["Fiche", "Moteur", "Ressources", "État", "Actions"]) {
-    headerRow.append(el("th", undefined, label));
-  }
-  table.querySelector("thead")!.append(headerRow);
+  for (const label of ["Fiche", "Moteur", "Ressources", "État", "Actions"]) headerRow.append(el("th", undefined, label));
+  thead.append(headerRow);
+  table.append(thead, tbody);
 
   const dialog = el("dialog", "romeo-dialog");
   const dialogTitle = el("h2");
   const dialogBody = el("pre", "romeo-logs");
+  const dialogFooter = el("div", "romeo-dialog-footer");
   const dialogClose = el("button", "romeo-btn", "Fermer");
+  dialogFooter.append(dialogClose);
+  dialog.append(dialogTitle, dialogBody, dialogFooter);
   dialogClose.onclick = () => dialog.close();
-  dialog.append(dialogTitle, dialogBody, dialogClose);
 
   head.append(title, status, controls, banner);
   root.append(head, filters, table, dialog);
   container.append(root);
+
+  let dialogTimer: ReturnType<typeof setInterval> | null = null;
+  dialog.addEventListener("close", () => {
+    if (dialogTimer) clearInterval(dialogTimer);
+    dialogTimer = null;
+  });
 
   function fail(message: string) {
     banner.textContent = message;
@@ -131,14 +164,15 @@ function mount(container: HTMLElement, context: any) {
   }
 
   function projectCode(): string {
-    const code = codeInput.value.trim();
+    const code = (projectSelect.hidden ? projectInput.value : projectSelect.value).trim();
     if (!code) throw new Error("renseigne le code projet Slurm");
     return code;
   }
 
-  async function call<T>(operation: string, input: unknown): Promise<T | null> {
-    if (busy) return null;
-    busy = true;
+  /** Reads are never blocked; writes are serialised and pause the background refresh. */
+  async function call<T>(operation: string, input: unknown, write = false): Promise<T | null> {
+    if (write && busy) return null;
+    if (write) busy = true;
     clearError();
     try {
       return (await feature.invoke(operation as never, input as never)) as T;
@@ -146,7 +180,18 @@ function mount(container: HTMLElement, context: any) {
       fail(error instanceof Error ? error.message : String(error));
       return null;
     } finally {
-      busy = false;
+      if (write) busy = false;
+    }
+  }
+
+  function notify(fiche: Fiche) {
+    fail(`${fiche.name} est prêt — « Ouvrir le chat » est disponible.`);
+    if ("Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification("ROMEO", { body: `${fiche.name} est prêt` });
+      } catch {
+        // notifications are best effort
+      }
     }
   }
 
@@ -154,19 +199,62 @@ function mount(container: HTMLElement, context: any) {
     const next = await call<Snapshot>("catalog", {});
     if (!next || context.signal.aborted) return;
     snapshot = next;
-    if (!codeInput.value && next.projectCode) codeInput.value = next.projectCode;
+    if (!projectInput.value && next.projectCode) projectInput.value = next.projectCode;
+    for (const fiche of next.fiches) {
+      const before = previous.get(fiche.id);
+      if (before && before !== "ready" && fiche.state === "ready") notify(fiche);
+      previous.set(fiche.id, fiche.state);
+    }
     render();
+    schedule();
+  }
+
+  async function refreshStats() {
+    const next = await call<Stats>("stats", { days: 7 });
+    if (next && !context.signal.aborted) {
+      stats = next;
+      render();
+    }
+  }
+
+  async function loadProjects() {
+    const result = await call<{ accounts: string[] }>("projects", {});
+    if (!result) return;
+    const saved = localStorage.getItem(CODE_KEY) ?? "";
+    projectSelect.replaceChildren();
+    for (const account of result.accounts) {
+      const option = el("option", undefined, account);
+      option.value = account;
+      projectSelect.append(option);
+    }
+    projectSelect.hidden = result.accounts.length === 0;
+    projectInput.hidden = result.accounts.length > 0;
+    if (saved) projectSelect.value = saved;
+    if (projectSelect.value) localStorage.setItem(CODE_KEY, projectSelect.value);
+  }
+
+  function schedule() {
+    if (timer) clearInterval(timer);
+    const active = snapshot?.fiches.some((f) => f.state === "pending" || f.state === "starting");
+    timer = setInterval(
+      () => {
+        if (presented && !busy) void refresh();
+      },
+      active ? 5000 : 15000,
+    );
   }
 
   function render() {
     if (!snapshot) return;
     const gateway = snapshot.gateway;
+    const statsText = stats ? ` · ${stats.totalGpuHours} GPU·h / ${stats.days} j` : "";
     status.textContent = snapshot.reachable
       ? gateway.running
-        ? `gateway ${gateway.port ?? ""} · ${hoursLeft(gateway.expiresAt)} · ${gateway.ready.length} modèle(s) prêt(s)`
-        : "gateway arrêtée — lance-la pour rendre les modèles accessibles"
+        ? `gateway ${gateway.port ?? ""} · ${hoursLeft(gateway.expiresAt)} · ${gateway.ready.length} prêt(s)${statsText}`
+        : `gateway arrêtée — lance-la pour rendre les modèles accessibles${statsText}`
       : "ROMEO injoignable";
     gatewayButton.hidden = gateway.running;
+    gatewayStopButton.hidden = !gateway.running;
 
     const categories = [...new Set(snapshot.fiches.flatMap((f) => f.categories))].sort();
     if (categorySelect.options.length !== categories.length + 1) {
@@ -203,39 +291,51 @@ function mount(container: HTMLElement, context: any) {
       const resources = el("td", undefined, `${fiche.nodes}×${fiche.gpus} GPU · ${fiche.memory}`);
 
       const stateCell = el("td");
-      const badge = el("span", `romeo-state romeo-${fiche.state}`, STATE_LABEL[fiche.state] ?? fiche.state);
-      stateCell.append(badge);
+      stateCell.append(el("span", `romeo-state romeo-${fiche.state}`, STATE_LABEL[fiche.state] ?? fiche.state));
       if (fiche.jobId) stateCell.append(el("div", "romeo-sub", `job ${fiche.jobId}`));
       if (fiche.startEstimate) stateCell.append(el("div", "romeo-sub", `début ${fiche.startEstimate}`));
       if (fiche.reason) stateCell.append(el("div", "romeo-sub", fiche.reason));
 
       const actions = el("td", "romeo-actions");
-      if (fiche.state === "stopped" || fiche.state === "failed") {
-        const launchButton = el("button", "romeo-btn romeo-primary", "Lancer");
-        launchButton.onclick = async () => {
-          launchButton.disabled = true;
+      const launch = (label: string, second: boolean) => {
+        const button = el("button", `romeo-btn ${second ? "" : "romeo-primary"}`, label);
+        button.onclick = async () => {
+          button.disabled = true;
           try {
             const code = projectCode();
-            const result = await call<{ jobId: string }>("launch", { fiche: fiche.id, projectCode: code, timeLimit: snapshot!.timeLimit });
+            const time = timeInput.value.trim() || snapshot!.timeLimit;
+            const reservation = resaInput.value.trim() || undefined;
+            const result = await call<{ jobId: string }>("launch", {
+              fiche: fiche.id,
+              projectCode: code,
+              timeLimit: time,
+              reservation,
+            }, true);
             if (result) await refresh();
           } catch (error) {
             fail(error instanceof Error ? error.message : String(error));
           } finally {
-            launchButton.disabled = false;
+            button.disabled = false;
           }
         };
-        actions.append(launchButton);
-      }
-      if (fiche.jobId && (fiche.state === "pending" || fiche.state === "starting" || fiche.state === "ready")) {
+        actions.append(button);
+      };
+
+      if (fiche.state === "stopped") launch("Lancer", false);
+      if (fiche.state === "failed") launch("Relancer", false);
+      if (fiche.state === "ready" || fiche.state === "starting") launch("2ᵉ instance", true);
+
+      if (fiche.jobId && fiche.state !== "failed") {
         const stopButton = el("button", "romeo-btn", "Annuler");
         stopButton.onclick = async () => {
           if (!confirm(`Annuler le job ${fiche.jobId} ?`)) return;
           stopButton.disabled = true;
-          if (await call("stop", { jobId: fiche.jobId })) await refresh();
+          if (await call("stop", { jobId: fiche.jobId }, true)) await refresh();
           stopButton.disabled = false;
         };
         actions.append(stopButton);
       }
+
       if (fiche.state === "ready") {
         const chatButton = el("button", "romeo-btn romeo-primary", "Ouvrir le chat");
         chatButton.onclick = async () => {
@@ -250,17 +350,16 @@ function mount(container: HTMLElement, context: any) {
         };
         actions.append(chatButton);
       }
+
       if (fiche.jobId) {
         const logsButton = el("button", "romeo-btn", "Logs");
-        logsButton.onclick = async () => {
-          const result = await call<{ text: string }>("logs", { jobId: fiche.jobId, lines: 120 });
-          if (!result) return;
-          dialogTitle.textContent = `Logs · ${fiche.name}`;
-          dialogBody.textContent = result.text;
-          dialog.showModal();
-        };
+        logsButton.onclick = () => openLogs(fiche);
         actions.append(logsButton);
       }
+
+      const verifyButton = el("button", "romeo-btn", "Vérifier");
+      verifyButton.onclick = () => openVerify(fiche);
+      actions.append(verifyButton);
 
       row.append(nameCell, engineCell, resources, stateCell, actions);
       tbody.append(row);
@@ -274,7 +373,69 @@ function mount(container: HTMLElement, context: any) {
     }
   }
 
-  async function openChat(fiche: Snapshot["fiches"][number]) {
+  function openLogs(fiche: Fiche) {
+    dialogTitle.textContent = `Logs · ${fiche.name}`;
+    dialogBody.textContent = "chargement…";
+    dialogFooter.replaceChildren(dialogClose);
+    dialog.showModal();
+    const load = async () => {
+      const result = await call<{ text: string }>("logs", { jobId: fiche.jobId, lines: 120 });
+      if (result && dialog.open) dialogBody.textContent = result.text || "(vide)";
+    };
+    void load();
+    if (dialogTimer) clearInterval(dialogTimer);
+    dialogTimer = setInterval(() => {
+      if (dialog.open) void load();
+    }, 2000);
+  }
+
+  function openVerify(fiche: Fiche) {
+    let code: string;
+    try {
+      code = projectCode();
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    if (!confirm(`Vérifier « ${fiche.name} » ?\nUn vrai job Slurm est lancé puis arrêté (plusieurs minutes).`)) return;
+
+    dialogTitle.textContent = `Vérification · ${fiche.name}`;
+    dialogBody.textContent = "démarrage…";
+    const cancel = el("button", "romeo-btn", "Fermer");
+    cancel.onclick = () => dialog.close();
+    dialogFooter.replaceChildren(cancel);
+    dialog.showModal();
+    if (dialogTimer) clearInterval(dialogTimer);
+
+    let poll: ReturnType<typeof setInterval> | null = null;
+    const stop = () => {
+      if (poll) clearInterval(poll);
+      poll = null;
+    };
+    dialog.addEventListener("close", stop, { once: true });
+
+    void (async () => {
+      const started = await call<{ started: boolean }>("verify_start", { fiche: fiche.id, projectCode: code }, true);
+      if (!started) {
+        dialogBody.textContent = "impossible de démarrer la vérification";
+        return;
+      }
+      poll = setInterval(async () => {
+        if (!dialog.open) return stop();
+        const result = await call<{ running: boolean; ok?: boolean; summary: string }>("verify_status", {
+          fiche: fiche.id,
+        });
+        if (!result) return;
+        dialogBody.textContent = result.summary;
+        if (!result.running) {
+          stop();
+          dialogTitle.textContent = `${result.ok ? "✓" : "✗"} Vérification · ${fiche.name}`;
+        }
+      }, 3000);
+    })();
+  }
+
+  async function openChat(fiche: Fiche) {
     const agentId = context.host.agents.defaultId ?? context.host.agents.selectedId;
     if (!agentId) throw new Error("aucun agent sélectionné");
     const model = `${snapshot!.provider}/${fiche.servedName}`;
@@ -290,13 +451,20 @@ function mount(container: HTMLElement, context: any) {
 
   gatewayButton.onclick = async () => {
     gatewayButton.disabled = true;
-    if (await call("gateway_start", { hours: 24 })) await refresh();
+    if (await call("gateway_start", { hours: 24 }, true)) await refresh();
     gatewayButton.disabled = false;
+  };
+
+  gatewayStopButton.onclick = async () => {
+    if (!confirm("Arrêter la gateway ?\nLes modèles lancés restent en cours (--keep-jobs).")) return;
+    gatewayStopButton.disabled = true;
+    if (await call("gateway_stop", { keepJobs: true }, true)) await refresh();
+    gatewayStopButton.disabled = false;
   };
 
   syncButton.onclick = async () => {
     syncButton.disabled = true;
-    const result = await call<{ count: number }>("sync_models", {});
+    const result = await call<{ count: number }>("sync_models", {}, true);
     syncButton.disabled = false;
     if (result) {
       fail(`${result.count} modèles déclarés dans OpenClaw. Redémarre le Gateway si le sélecteur ne les voit pas encore.`);
@@ -304,10 +472,12 @@ function mount(container: HTMLElement, context: any) {
     }
   };
 
+  void loadProjects();
   void refresh();
-  timer = setInterval(() => {
-    if (presented && !busy) void refresh();
-  }, 8000);
+  void refreshStats();
+  statsTimer = setInterval(() => {
+    if (presented && !busy) void refreshStats();
+  }, 60000);
 
   return {
     update(next: any) {
@@ -316,6 +486,8 @@ function mount(container: HTMLElement, context: any) {
     },
     dispose() {
       if (timer) clearInterval(timer);
+      if (statsTimer) clearInterval(statsTimer);
+      if (dialogTimer) clearInterval(dialogTimer);
       root.remove();
     },
   };

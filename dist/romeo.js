@@ -141,13 +141,11 @@ function sections(output) {
 }
 const SNAPSHOT_CMD = [
     `echo @@JOBS; squeue -h -u "$USER" -o "%i|%j|%T|%N|%k|%S" 2>/dev/null`,
-    `echo @@FAILED; sacct -u "$USER" -S now-1day -n -P -o JobID,JobName,State 2>/dev/null | awk -F"|" '$1 !~ /[.]/ {print $1"|"$2"|"$3}' | tail -200`,
+    `echo @@FAILED; sacct -u "$USER" -S now-1day -n -P -o JobID,JobName,State,ExitCode 2>/dev/null | awk -F"|" '$1 !~ /[.]/ {print $1"|"$2"|"$3"|"$4}' | tail -200`,
     `echo @@GATEWAY; cat "$HOME/.romeollmtool/gateway.json" 2>/dev/null || true; echo`,
     `P=$(sed -n 's/.*"port": *\\([0-9]*\\).*/\\1/p' "$HOME/.romeollmtool/gateway.json" 2>/dev/null)`,
     `if [ -n "$P" ]; then K=$(cat "$HOME/.romeollmtool/secrets/gateway.key" 2>/dev/null); curl -s --max-time 3 -H "Authorization: Bearer $K" "http://127.0.0.1:$P/v1/models" || true; fi`,
-]
-    .map((part) => part.replace(/;\s*$/, ""))
-    .join("; ");
+].join("\n");
 function openclawCli() {
     const explicit = process.env.OPENCLAW_CLI;
     if (explicit)
@@ -205,12 +203,14 @@ export async function snapshot(cfg) {
     const jobs = parseJobs(parts.JOBS ?? "");
     const failed = new Map();
     for (const line of (parts.FAILED ?? "").split("\n")) {
-        const [jobId, name, state] = line.split("|");
+        const [jobId, name, state, exitCode] = line.split("|");
         if (!jobId || !name)
             continue;
         const fiche = name.replace(/^romeollmtool-/, "");
-        if (/^(FAILED|CANCELLED|TIMEOUT|NODE_FAIL|OUT_OF_MEMORY)/.test(state ?? ""))
-            failed.set(fiche, `${state} (${jobId})`);
+        if (!/^(FAILED|CANCELLED|TIMEOUT|NODE_FAIL|OUT_OF_MEMORY)/.test(state ?? ""))
+            continue;
+        const exit = exitCode && exitCode !== "0:0" ? ` · exit ${exitCode}` : "";
+        failed.set(fiche, `${state} · job ${jobId}${exit}`);
     }
     let gatewayJson = null;
     const rawGateway = (parts.GATEWAY ?? "").trim();
@@ -296,13 +296,21 @@ function compact(value) {
 function jobIdFrom(stdout) {
     return /job\s+(\d+)/i.exec(stdout)?.[1] ?? /\b(\d{5,})\b/.exec(stdout)?.[1] ?? "";
 }
-export async function launch(cfg, fiche, projectCode, timeLimit) {
+function assertId(value, what) {
+    if (!/^[A-Za-z0-9_.-]{1,128}$/.test(value))
+        throw new Error(`${what} invalide`);
+}
+export async function launch(cfg, fiche, projectCode, timeLimit, reservation) {
+    assertId(fiche, "fiche");
     if (!/^[A-Za-z0-9_.-]{1,64}$/.test(projectCode))
         throw new Error("code projet invalide");
     // --no-wait: the UI must return as soon as Slurm accepted the job, not after the model loads.
-    const remote = [cfg.tool, "launch", fiche, "--project-code", projectCode, "--time", timeLimit, "--no-wait"]
-        .map(shellQuote)
-        .join(" ");
+    const args = [cfg.tool, "launch", fiche, "--project-code", projectCode, "--time", timeLimit, "--no-wait"];
+    if (reservation) {
+        assertId(reservation, "réservation");
+        args.push("--reservation", reservation);
+    }
+    const remote = args.map(shellQuote).join(" ");
     const stdout = await ssh(cfg, remote, 60000);
     return { jobId: jobIdFrom(stdout) };
 }
@@ -311,16 +319,13 @@ export async function stop(cfg, jobId) {
     return { ok: true };
 }
 export async function gateway_start(cfg, hours) {
+    // gateway.json survives a crash, so probe /health before trusting it.
     const current = await ssh(cfg, `cat "$HOME/.romeollmtool/gateway.json" 2>/dev/null || true`, 15000);
-    if (current.trim()) {
-        try {
-            const state = JSON.parse(current.trim().split("\n")[0]);
-            if (state?.expires_at > Date.now() / 1000)
-                return { port: Number(state.port) };
-        }
-        catch {
-            // fall through and start a fresh gateway
-        }
+    const knownPort = Number(/"port": *(\d+)/.exec(current)?.[1] ?? 0);
+    if (knownPort) {
+        const code = await ssh(cfg, `curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:${knownPort}/health || true`, 15000);
+        if (code.trim() === "200")
+            return { port: knownPort };
     }
     await ssh(cfg, [cfg.tool, "gateway", "start", "--hours", String(hours)].map(shellQuote).join(" "), 90000);
     const after = await ssh(cfg, `cat "$HOME/.romeollmtool/gateway.json"`, 15000);
@@ -386,4 +391,92 @@ export async function sync_models(cfg) {
     // The models array can shrink, so replace it explicitly instead of merging element by element.
     await runWithInput(command, [...args, "config", "patch", "--stdin", "--replace-path", `models.providers.${cfg.providerId}.models`], JSON.stringify(patch));
     return { count: patch.models.providers[cfg.providerId].models.length, provider: cfg.providerId };
+}
+/** Slurm accounts the user can bill. `default` is not a project. */
+export async function projects(cfg) {
+    const out = await ssh(cfg, `sshare -U -o Account -P -n 2>/dev/null | sort -u`, 20000);
+    const accounts = out
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line && line !== "default" && !line.includes("|"));
+    return { accounts };
+}
+/** GPU-hours per fiche, computed from sacct so no rich table has to be parsed. */
+export async function stats(cfg, days) {
+    const out = await ssh(cfg, `sacct -u "$USER" -S now-${days}days -n -P -o JobName,ElapsedRaw,AllocTRES 2>/dev/null`, 30000);
+    const byFiche = new Map();
+    for (const line of out.split("\n")) {
+        const [name, elapsedRaw, tres] = line.split("|");
+        if (!name || !name.startsWith("romeollmtool-"))
+            continue;
+        const gpus = Number(/gres\/gpu=(\d+)/.exec(tres ?? "")?.[1] ?? 0);
+        const seconds = Number(elapsedRaw ?? 0);
+        if (!gpus || !Number.isFinite(seconds) || seconds <= 0)
+            continue;
+        const fiche = name.replace(/^romeollmtool-/, "");
+        const entry = byFiche.get(fiche) ?? { gpuHours: 0, jobs: 0 };
+        entry.gpuHours += (gpus * seconds) / 3600;
+        entry.jobs += 1;
+        byFiche.set(fiche, entry);
+    }
+    const round = (value) => Math.round(value * 10) / 10;
+    const rows = [...byFiche.entries()]
+        .map(([fiche, value]) => ({ fiche, gpuHours: round(value.gpuHours), jobs: value.jobs }))
+        .sort((a, b) => b.gpuHours - a.gpuHours);
+    return { days, totalGpuHours: round(rows.reduce((sum, row) => sum + row.gpuHours, 0)), byFiche: rows };
+}
+/** Stopping the gateway cancels every romeollmtool job unless keepJobs is set. */
+export async function gateway_stop(cfg, keepJobs) {
+    const args = [cfg.tool, "gateway", "stop"];
+    if (keepJobs)
+        args.push("--keep-jobs");
+    await ssh(cfg, args.map(shellQuote).join(" "), 60000);
+    return { ok: true };
+}
+const VERIFY_DIR = "$HOME/.romeollmtool/verify";
+/** verify blocks for minutes, so run it detached and poll its report instead. */
+export async function verify_start(cfg, fiche, projectCode, timeLimit) {
+    assertId(fiche, "fiche");
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(projectCode))
+        throw new Error("code projet invalide");
+    const args = [cfg.tool, "verify", fiche, "--account", projectCode];
+    if (timeLimit)
+        args.push("--time", timeLimit);
+    const command = args.map(shellQuote).join(" ");
+    // The sentinel tells verify_status that the run ended, even when no report was written.
+    const wrapped = shellQuote(`${command}; echo __ROMEO_VERIFY_DONE__ $?`);
+    const remote = [
+        `mkdir -p ${VERIFY_DIR}`,
+        `rm -f ${VERIFY_DIR}/${fiche}.json`,
+        `nohup sh -c ${wrapped} > ${VERIFY_DIR}/${fiche}.log 2>&1 </dev/null &`,
+        `echo started`,
+    ].join("\n");
+    await ssh(cfg, remote, 30000);
+    return { started: true };
+}
+export async function verify_status(cfg, fiche) {
+    assertId(fiche, "fiche");
+    const remote = `if [ -f ${VERIFY_DIR}/${fiche}.json ]; then echo @@REPORT; cat ${VERIFY_DIR}/${fiche}.json; ` +
+        `elif [ -f ${VERIFY_DIR}/${fiche}.log ]; then echo @@LOG; tail -14 ${VERIFY_DIR}/${fiche}.log; ` +
+        `else echo @@NONE; fi`;
+    const out = await ssh(cfg, remote, 20000);
+    if (out.startsWith("@@REPORT")) {
+        try {
+            const report = JSON.parse(out.slice("@@REPORT".length).trim());
+            const checks = report.checks ?? [];
+            const summary = checks.length
+                ? checks.map((check) => `${check.ok ? "✓" : "✗"} ${check.name} — ${check.detail}`).join("\n")
+                : String(report.error ?? "aucun contrôle");
+            return { running: false, ok: Boolean(report.passed ?? report.ok), summary };
+        }
+        catch (error) {
+            return { running: false, ok: false, summary: `rapport illisible : ${String(error)}` };
+        }
+    }
+    const log = out.slice("@@LOG".length).trim();
+    const done = /__ROMEO_VERIFY_DONE__\s+(\d+)/.exec(log);
+    if (done) {
+        return { running: false, ok: false, summary: `vérification interrompue (code ${done[1]})\n${log}` };
+    }
+    return { running: true, summary: log || "démarrage…" };
 }
