@@ -127,8 +127,9 @@ openclaw plugins validate
 ```
 
 The unit tests cover the pure functions. Slurm and SSH are exercised for real by
-launching a small fiche (`gemma4-e4b-sglang`, one GPU), cancelling it, and
-running `verify` on it.
+launching a small fiche, cancelling it, and running `verify` on it. The page
+itself is driven end to end with headless Chromium (login, sync, launch, cancel,
+logs, verify confirmation, chat dock, gateway stop/start, ready notification).
 
 ## Roadmap
 

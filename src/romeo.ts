@@ -1,6 +1,7 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { parse as parseYaml } from "yaml";
+import { updateConfig } from "openclaw/plugin-sdk/config-mutation";
 
 const exec = promisify(execFile);
 
@@ -83,31 +84,6 @@ async function run(command: string, args: string[], options: { timeoutMs?: numbe
     maxBuffer: 8 * 1024 * 1024,
   });
   return stdout;
-}
-
-/** execFile has no stdin option, and `openclaw config patch --stdin` needs one. */
-function runWithInput(command: string, args: string[], input: string, timeoutMs = 30000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error(`timeout après ${timeoutMs} ms`));
-    }, timeoutMs);
-    child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(stdout);
-      else reject(new Error(stderr.trim() || `exit ${code}`));
-    });
-    child.stdin.end(input);
-  });
 }
 
 export async function ssh(cfg: RomeoConfig, remote: string, timeoutMs = 30000): Promise<string> {
@@ -204,37 +180,7 @@ const SNAPSHOT_CMD = [
   `if [ -n "$P" ]; then K=$(cat "$HOME/.romeollmtool/secrets/gateway.key" 2>/dev/null); curl -s --max-time 3 -H "Authorization: Bearer $K" "http://127.0.0.1:$P/v1/models" || true; fi`,
 ].join("\n");
 
-function openclawCli(): string[] {
-  const explicit = process.env.OPENCLAW_CLI;
-  if (explicit) return [process.execPath, explicit];
-  const argv1 = process.argv[1];
-  if (argv1 && /openclaw/i.test(argv1)) return [process.execPath, argv1];
-  return ["openclaw"];
-}
-
-/** Model refs already declared in models.providers.<id>.models, read through the CLI. */
-let providerCache: { at: number; provider: string; value: string[] } = { at: 0, provider: "", value: [] };
-
-export async function readProviderModels(cfg: RomeoConfig): Promise<string[]> {
-  // Spawning the CLI costs ~1 s; the UI polls every few seconds, so cache it.
-  if (providerCache.provider === cfg.providerId && Date.now() - providerCache.at < 30000) {
-    return providerCache.value;
-  }
-  try {
-    const [command, ...args] = openclawCli();
-    const stdout = await run(command, [...args, "config", "get", `models.providers.${cfg.providerId}.models`], {
-      timeoutMs: 20000,
-    });
-    const models = JSON.parse(stdout);
-    const value = Array.isArray(models) ? models.map((m: any) => String(m?.id ?? "")).filter(Boolean) : [];
-    providerCache = { at: Date.now(), provider: cfg.providerId, value };
-    return value;
-  } catch {
-    return [];
-  }
-}
-
-export async function snapshot(cfg: RomeoConfig): Promise<Snapshot> {
+export async function snapshot(cfg: RomeoConfig, providerModels: string[]): Promise<Snapshot> {
   const base: Snapshot = {
     reachable: false,
     projectCode: cfg.projectCode,
@@ -244,14 +190,10 @@ export async function snapshot(cfg: RomeoConfig): Promise<Snapshot> {
     fiches: [],
     providerModels: [],
   };
+  base.providerModels = providerModels;
   let output: string;
   try {
-    const [remote, providerModels] = await Promise.all([
-      ssh(cfg, SNAPSHOT_CMD, 30000),
-      readProviderModels(cfg),
-    ]);
-    output = remote;
-    base.providerModels = providerModels;
+    output = await ssh(cfg, SNAPSHOT_CMD, 30000);
   } catch (error) {
     base.error = error instanceof Error ? error.message : String(error);
     return base;
@@ -260,11 +202,17 @@ export async function snapshot(cfg: RomeoConfig): Promise<Snapshot> {
   const parts = sections(output);
   const jobs = parseJobs(parts.JOBS ?? "");
   const failed = new Map<string, string>();
+  const cancelled = new Set<string>();
   for (const line of (parts.FAILED ?? "").split("\n")) {
     const [jobId, name, state, exitCode] = line.split("|");
     if (!jobId || !name) continue;
     const fiche = name.replace(/^romeollmtool-/, "");
     if (!/^(FAILED|CANCELLED|TIMEOUT|NODE_FAIL|OUT_OF_MEMORY)/.test(state ?? "")) continue;
+    if (/^CANCELLED/.test(state ?? "")) {
+      cancelled.add(fiche);
+      failed.set(fiche, `annulé · job ${jobId}`);
+      continue;
+    }
     const exit = exitCode && exitCode !== "0:0" ? ` · exit ${exitCode}` : "";
     failed.set(fiche, `${state} · job ${jobId}${exit}`);
   }
@@ -315,9 +263,11 @@ export async function snapshot(cfg: RomeoConfig): Promise<Snapshot> {
         : isReady
           ? "ready"
           : "starting"
-      : failed.has(id)
-        ? "failed"
-        : "stopped";
+      : cancelled.has(id)
+        ? "cancelled"
+        : failed.has(id)
+          ? "failed"
+          : "stopped";
     const fiche: Fiche = {
       id,
       name: String(doc.display_name ?? id),
@@ -405,16 +355,11 @@ export async function logs(cfg: RomeoConfig, jobId: string, lines: number) {
 }
 
 /** Build the models.providers entry for every fiche, keeping the existing baseUrl/apiKey. */
-export async function buildProviderPatch(cfg: RomeoConfig, fiches: Map<string, Record<string, any>>) {
-  const [command, ...args] = openclawCli();
-  let existing: any = {};
-  try {
-    existing = JSON.parse(
-      await run(command, [...args, "config", "get", `models.providers.${cfg.providerId}`], { timeoutMs: 20000 }),
-    );
-  } catch {
-    existing = {};
-  }
+export async function buildProviderPatch(
+  cfg: RomeoConfig,
+  fiches: Map<string, Record<string, any>>,
+  existing: any = {},
+) {
   const remoteKey = (await ssh(cfg, `cat "$HOME/.romeollmtool/secrets/gateway.key"`, 15000)).trim();
   // `openclaw config get` redacts secrets, so never copy its apiKey back into the config.
   const existingKey =
@@ -446,7 +391,7 @@ export async function buildProviderPatch(cfg: RomeoConfig, fiches: Map<string, R
         [cfg.providerId]: {
           baseUrl: existing?.baseUrl ?? cfg.baseUrl,
           apiKey,
-          api: "openai-completions",
+          api: "openai-completions" as const,
           timeoutSeconds: 600,
           models,
         },
@@ -455,17 +400,19 @@ export async function buildProviderPatch(cfg: RomeoConfig, fiches: Map<string, R
   };
 }
 
-export async function sync_models(cfg: RomeoConfig) {
+export async function sync_models(cfg: RomeoConfig, existing: any = {}) {
   const catalog = parseCatalog(await ssh(cfg, CATALOG_CMD, 30000));
-  const patch = await buildProviderPatch(cfg, catalog);
-  const [command, ...args] = openclawCli();
-  // The models array can shrink, so replace it explicitly instead of merging element by element.
-  await runWithInput(
-    command,
-    [...args, "config", "patch", "--stdin", "--replace-path", `models.providers.${cfg.providerId}.models`],
-    JSON.stringify(patch),
-  );
-  return { count: patch.models.providers[cfg.providerId]!.models.length, provider: cfg.providerId };
+  const patch = await buildProviderPatch(cfg, catalog, existing);
+  const provider = patch.models.providers[cfg.providerId]!;
+  // In-process write: shelling out to `openclaw config patch` deadlocks inside the Gateway,
+  // because the CLI asks the very Gateway that is awaiting this operation.
+  await updateConfig((config) => {
+    const models = { ...(config.models ?? {}) };
+    models.mode = "merge";
+    models.providers = { ...(models.providers ?? {}), [cfg.providerId]: provider as any };
+    return { ...config, models };
+  });
+  return { count: provider.models.length, provider: cfg.providerId, models: provider.models.map((m) => m.id) };
 }
 
 /** Slurm accounts the user can bill. `default` is not a project. */

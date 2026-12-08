@@ -41,8 +41,9 @@ const STATE_LABEL: Record<string, string> = {
   starting: "démarrage",
   ready: "prêt",
   failed: "échec",
+  cancelled: "annulé",
 };
-const STATE_ORDER: Record<string, number> = { ready: 0, starting: 1, pending: 2, failed: 3, stopped: 4 };
+const STATE_ORDER: Record<string, number> = { ready: 0, starting: 1, pending: 2, failed: 3, cancelled: 4, stopped: 5 };
 const CODE_KEY = "romeo-models.projectCode";
 const TIME_KEY = "romeo-models.timeLimit";
 const RESA_KEY = "romeo-models.reservation";
@@ -322,10 +323,10 @@ function mount(container: HTMLElement, context: any) {
       };
 
       if (fiche.state === "stopped") launch("Lancer", false);
-      if (fiche.state === "failed") launch("Relancer", false);
+      if (fiche.state === "failed" || fiche.state === "cancelled") launch("Relancer", false);
       if (fiche.state === "ready" || fiche.state === "starting") launch("2ᵉ instance", true);
 
-      if (fiche.jobId && fiche.state !== "failed") {
+      if (fiche.jobId && fiche.state !== "failed" && fiche.state !== "cancelled") {
         const stopButton = el("button", "romeo-btn", "Annuler");
         stopButton.onclick = async () => {
           if (!confirm(`Annuler le job ${fiche.jobId} ?`)) return;
@@ -464,10 +465,11 @@ function mount(container: HTMLElement, context: any) {
 
   syncButton.onclick = async () => {
     syncButton.disabled = true;
-    const result = await call<{ count: number }>("sync_models", {}, true);
+    const result = await call<{ count: number; models: string[] }>("sync_models", {}, true);
     syncButton.disabled = false;
     if (result) {
-      fail(`${result.count} modèles déclarés dans OpenClaw. Redémarre le Gateway si le sélecteur ne les voit pas encore.`);
+      if (snapshot) snapshot.providerModels = result.models;
+      fail(`${result.count} modèles déclarés dans OpenClaw.`);
       await refresh();
     }
   };

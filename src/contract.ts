@@ -149,7 +149,10 @@ export const contract = defineFeatureContract({
       kind: "action",
       description: "Declare every catalog fiche in models.providers so OpenClaw can use them.",
       input: Type.Object({}, { additionalProperties: false }),
-      output: Type.Object({ count: Type.Integer(), provider: Type.String() }, { additionalProperties: false }),
+      output: Type.Object(
+        { count: Type.Integer(), provider: Type.String(), models: Type.Array(Type.String()) },
+        { additionalProperties: false },
+      ),
     },
   },
   events: {},
