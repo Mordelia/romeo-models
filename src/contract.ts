@@ -15,6 +15,7 @@ const Fiche = Type.Object(
     verified: Type.String(),
     categories: Type.Array(Type.String()),
     license: Type.String(),
+    source: Type.String(),
     chat: Type.Boolean(),
     api: Type.String(),
     state: Type.String(),
@@ -170,6 +171,39 @@ export const contract = defineFeatureContract({
         },
         { additionalProperties: false },
       ),
+    },
+    fiche_get: {
+      kind: "query",
+      description: "Read the raw YAML of a personal or catalog fiche.",
+      input: Type.Object({ id: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
+      output: Type.Object({ source: Type.String(), yaml: Type.String() }, { additionalProperties: false }),
+    },
+    fiche_options: {
+      kind: "query",
+      description: "Engine versions installed on ROMEO and the catalog categories.",
+      input: Type.Object({}, { additionalProperties: false }),
+      output: Type.Object(
+        {
+          engines: Type.Record(Type.String(), Type.Array(Type.String())),
+          categories: Type.Array(Type.String()),
+        },
+        { additionalProperties: false },
+      ),
+    },
+    fiche_save: {
+      kind: "action",
+      description: "Validate and write a personal fiche under ~/.romeollmtool/configs.",
+      input: Type.Object(
+        { id: Type.String({ minLength: 1, maxLength: 128 }), yaml: Type.String({ maxLength: 200000 }) },
+        { additionalProperties: false },
+      ),
+      output: Type.Object({ path: Type.String() }, { additionalProperties: false }),
+    },
+    fiche_delete: {
+      kind: "action",
+      description: "Move a personal fiche aside (never a catalog fiche).",
+      input: Type.Object({ id: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
+      output: Type.Object({ deleted: Type.Boolean(), backup: Type.String() }, { additionalProperties: false }),
     },
     sync_models: {
       kind: "action",

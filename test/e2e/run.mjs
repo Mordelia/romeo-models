@@ -86,6 +86,19 @@ await check("verify asks for confirmation", async () => {
   assert.equal(await page.locator("dialog.romeo-dialog[open]").count(), 1);
   await page.getByRole("button", { name: "Fermer" }).click();
 });
+await check("fiche editor opens with a YAML preview", async () => {
+  await page.getByRole("button", { name: "Nouvelle fiche" }).click();
+  await page.waitForTimeout(2000);
+  const dialog = page.locator("dialog.romeo-editor[open]");
+  assert.equal(await dialog.count(), 1);
+  await dialog.locator(".romeo-field", { hasText: "Identifiant" }).first().locator("input").fill("e2e-preview");
+  await dialog.locator(".romeo-field", { hasText: "Modèle" }).first().locator("input").fill("org/e2e-preview");
+  await page.waitForTimeout(400);
+  const yaml = await page.locator(".romeo-editor-yaml").inputValue();
+  assert.match(yaml, /id: e2e-preview/);
+  assert.match(yaml, /model: org\/e2e-preview/);
+  await dialog.getByRole("button", { name: "Annuler" }).click();
+});
 await check("chat dock opens on a ready model", async () => {
   const ready = page.locator(".romeo-table tbody tr.romeo-ready").first();
   await ready.getByRole("button", { name: "Ouvrir le chat" }).click();

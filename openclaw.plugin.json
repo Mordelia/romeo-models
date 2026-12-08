@@ -2,7 +2,7 @@
   "id": "romeo-models",
   "name": "ROMEO Models",
   "description": "Launch, stop and chat with romeollmtool models on the ROMEO supercomputer.",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "uiCapabilities": [
     "page",
     "navigation"
@@ -42,9 +42,9 @@
     "onStartup": true
   },
   "controlUi": {
-    "entry": "dist/control-ui/3a7cea1b408ff8b30329b75bce88deeefb78f5d59bcd8267a8f366930ff22e7f/index.js",
+    "entry": "dist/control-ui/ba956ac940b103fa824ad8f5beb51d70cf9239a5ee332537cdd762ef00afcb39/index.js",
     "styles": [
-      "dist/control-ui/3a7cea1b408ff8b30329b75bce88deeefb78f5d59bcd8267a8f366930ff22e7f/index.css"
+      "dist/control-ui/ba956ac940b103fa824ad8f5beb51d70cf9239a5ee332537cdd762ef00afcb39/index.css"
     ]
   },
   "cliCommands": [

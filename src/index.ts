@@ -32,6 +32,10 @@ const feature = defineFeaturePlugin({
         romeo.verify_start(config(), fiche, projectCode, timeLimit),
       verify_status: ({ fiche }) => romeo.verify_status(config(), fiche),
       sync_models: async () => romeo.sync_models(config(), await romeo.liveProvider(config())),
+      fiche_get: ({ id }) => romeo.ficheGet(config(), id),
+      fiche_options: () => romeo.ficheOptions(config()),
+      fiche_save: ({ id, yaml }) => romeo.ficheSave(config(), id, yaml),
+      fiche_delete: ({ id }) => romeo.ficheDelete(config(), id),
     };
   },
 });

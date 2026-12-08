@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import net from "node:net";
 import { promisify } from "node:util";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as toYaml } from "yaml";
 import { updateConfig } from "openclaw/plugin-sdk/config-mutation";
 const exec = promisify(execFile);
 const DEFAULTS = {
@@ -265,7 +265,7 @@ export function parseCatalog(stream) {
         try {
             const doc = parseYaml(buffer.join("\n"));
             if (doc && typeof doc === "object")
-                fiches.set(id, { ...doc, id });
+                fiches.set(id, { ...doc, id, __source: path.includes("/.romeollmtool/configs/") ? "perso" : "catalog" });
         }
         catch {
             // A malformed fiche must not hide the rest of the catalog.
@@ -442,6 +442,10 @@ export async function snapshot(cfg, providerModels) {
         base.error = error instanceof Error ? error.message : String(error);
         return base;
     }
+    const sources = new Map();
+    for (const [id, doc] of catalog)
+        if (doc.__source)
+            sources.set(id, String(doc.__source));
     base.reachable = true;
     base.fiches = [...catalog.entries()]
         .filter(([, doc]) => cfg.showBlocked || doc.verified !== "blocked")
@@ -470,9 +474,10 @@ export async function snapshot(cfg, providerModels) {
             nodes: Number(doc.slurm?.nodes ?? 1),
             gpus: Number(doc.slurm?.gpus ?? 1),
             memory: String(doc.slurm?.memory ?? ""),
-            verified: String(doc.verified ?? "false"),
+            verified: String(doc.verified ?? ""),
             categories: Array.isArray(doc.category) ? doc.category.map(String) : [],
             license: String(doc.license ?? ""),
+            source: sources.get(id) ?? "catalog",
             chat: service(doc).chat,
             api: service(doc).api,
             state,
@@ -715,4 +720,158 @@ export async function verify_status(cfg, fiche) {
         return { running: false, ok: false, summary: `vérification interrompue (code ${done[1]})\n${log}` };
     }
     return { running: true, summary: log || "démarrage…" };
+}
+// ---------------------------------------------------------------------------
+// Personal fiche editor
+// ---------------------------------------------------------------------------
+const CONFIG_DIR = "$HOME/.romeollmtool/configs";
+const CATALOG_DIR = "/apps/romeotools/romeollmtool/catalog";
+export const ENGINE_IDS = ["vllm", "sglang", "llamaserver"];
+export const CATEGORIES = [
+    "general", "reasoning", "tools", "vision", "long-context", "moe",
+    "embedding", "ranking", "stt", "tts", "image", "code",
+];
+/** Like ssh(), but feeds stdin (used to write a fiche without quoting it). */
+export function sshInput(cfg, remote, input, timeoutMs = 30000) {
+    return new Promise((resolve, reject) => {
+        const child = spawn("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR", cfg.sshHost, remote], { stdio: ["pipe", "pipe", "pipe"] });
+        let stdout = "";
+        let stderr = "";
+        const timer = setTimeout(() => {
+            child.kill("SIGKILL");
+            reject(new Error(`timeout après ${timeoutMs} ms`));
+        }, timeoutMs);
+        child.stdout.on("data", (chunk) => (stdout += chunk));
+        child.stderr.on("data", (chunk) => (stderr += chunk));
+        child.on("error", (error) => {
+            clearTimeout(timer);
+            reject(error);
+        });
+        child.on("close", (code) => {
+            clearTimeout(timer);
+            if (code === 0)
+                resolve(stdout);
+            else
+                reject(new Error(stderr.trim() || `exit ${code}`));
+        });
+        child.stdin.end(input);
+    });
+}
+export async function ficheGet(cfg, id) {
+    assertId(id, "identifiant");
+    const remote = `if [ -f ${CONFIG_DIR}/${id}.yaml ]; then echo @@PERSO; cat ${CONFIG_DIR}/${id}.yaml; ` +
+        `elif [ -f ${CATALOG_DIR}/${id}.yaml ]; then echo @@CATALOG; cat ${CATALOG_DIR}/${id}.yaml; ` +
+        `else echo @@NONE; fi`;
+    const out = await ssh(cfg, remote, 20000);
+    if (out.startsWith("@@PERSO"))
+        return { source: "perso", yaml: out.slice("@@PERSO".length).trimStart() };
+    if (out.startsWith("@@CATALOG"))
+        return { source: "catalog", yaml: out.slice("@@CATALOG".length).trimStart() };
+    return { source: "none", yaml: "" };
+}
+let optionsCache = null;
+export async function ficheOptions(cfg) {
+    if (optionsCache && Date.now() - optionsCache.at < 300000)
+        return optionsCache.value;
+    const out = await ssh(cfg, `ls -d /apps/romeotools/llmvenvs/*/ 2>/dev/null | sed 's#.*/llmvenvs/##; s#/$##'`, 20000);
+    const engines = { vllm: [], sglang: [], llamaserver: [] };
+    for (const line of out.split("\n")) {
+        const name = line.trim();
+        if (!name)
+            continue;
+        const engine = ENGINE_IDS.find((id) => name.startsWith(`${id}-`));
+        if (engine)
+            engines[engine].push(name.slice(engine.length + 1));
+    }
+    for (const list of Object.values(engines))
+        list.sort();
+    const value = { engines, categories: [...CATEGORIES] };
+    optionsCache = { at: Date.now(), value };
+    return value;
+}
+const FORBIDDEN_KEYS = ["api_key", "hf_token", "token"];
+const FORBIDDEN_ARGS = ["--api-key", "--port", "--host"];
+/** Same rules as romeollmtool, checked before anything is written. */
+export function validateFiche(yamlText) {
+    const errors = [];
+    const warnings = [];
+    let doc;
+    try {
+        doc = parseYaml(yamlText);
+    }
+    catch (error) {
+        return { errors: [`YAML invalide : ${error instanceof Error ? error.message : String(error)}`], warnings };
+    }
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+        return { errors: ["la fiche doit être un objet YAML"], warnings };
+    }
+    const engine = String(doc.engine ?? "");
+    if (!ENGINE_IDS.includes(engine))
+        errors.push("engine doit être vllm, sglang ou llamaserver");
+    const section = doc[engine] ?? {};
+    if (!section.model)
+        errors.push("le modèle (model:) est obligatoire");
+    if (!section.version && !section.engine_dir)
+        errors.push("version: (moteur partagé) ou engine_dir: est obligatoire");
+    for (const key of FORBIDDEN_KEYS) {
+        if (doc[key] !== undefined)
+            errors.push(`${key} n'a pas sa place dans une fiche`);
+    }
+    const args = Array.isArray(section.extra_args) ? section.extra_args : [];
+    for (const flag of FORBIDDEN_ARGS) {
+        if (args.some((arg) => String(arg).startsWith(flag)))
+            errors.push(`${flag} est interdit dans extra_args`);
+    }
+    const time = doc.slurm?.time;
+    if (time !== undefined) {
+        const match = /^(\d{1,2}):(\d{2}):(\d{2})$/.exec(String(time));
+        if (!match)
+            errors.push("slurm.time doit être au format HH:MM:SS");
+        else if (Number(match[1]) > 24 || (Number(match[1]) === 24 && (Number(match[2]) > 0 || Number(match[3]) > 0))) {
+            errors.push("slurm.time ne peut pas dépasser 24:00:00");
+        }
+    }
+    else {
+        warnings.push("slurm.time absent : la valeur par défaut de romeollmtool s'appliquera");
+    }
+    if (doc.slurm?.constraint && doc.slurm.constraint !== "armgpu") {
+        warnings.push("constraint n'est pas armgpu : les modèles tournent sur les nœuds GPU");
+    }
+    if (doc.slurm?.memory && !/^\d+[GMT]$/i.test(String(doc.slurm.memory))) {
+        errors.push("slurm.memory doit ressembler à 128G");
+    }
+    if (doc.verified !== undefined && doc.verified !== "experimental") {
+        warnings.push("verified est réservé au catalogue partagé ; laisse « experimental » sur une fiche perso");
+    }
+    return { errors, warnings };
+}
+export async function ficheSave(cfg, id, yamlText) {
+    assertId(id, "identifiant");
+    let doc;
+    try {
+        doc = parseYaml(yamlText);
+    }
+    catch (error) {
+        throw new Error(`YAML invalide : ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!doc || typeof doc !== "object" || Array.isArray(doc))
+        throw new Error("la fiche doit être un objet YAML");
+    doc.id = id;
+    const cleaned = toYaml(doc, { lineWidth: 0 });
+    const { errors } = validateFiche(cleaned);
+    if (errors.length)
+        throw new Error(errors.join(" · "));
+    const path = `${CONFIG_DIR}/${id}.yaml`;
+    const remote = `mkdir -p ${CONFIG_DIR} && umask 077 && cat > ${path}.tmp && ` +
+        `chmod 600 ${path}.tmp && mv ${path}.tmp ${path} && echo ok`;
+    await sshInput(cfg, remote, cleaned.endsWith("\n") ? cleaned : `${cleaned}\n`);
+    return { path: `~/.romeollmtool/configs/${id}.yaml` };
+}
+export async function ficheDelete(cfg, id) {
+    assertId(id, "identifiant");
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const remote = `if [ -f ${CONFIG_DIR}/${id}.yaml ]; then mv ${CONFIG_DIR}/${id}.yaml ${CONFIG_DIR}/${id}.yaml.deleted-${stamp}; echo moved; ` +
+        `else echo absent; fi`;
+    const out = await ssh(cfg, remote, 20000);
+    return { deleted: out.trim() === "moved", backup: out.trim() === "moved" ? `~/.romeollmtool/configs/${id}.yaml.deleted-${stamp}` : "" };
 }

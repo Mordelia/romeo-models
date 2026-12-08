@@ -262,3 +262,159 @@
     flex: 1 1 140px;
   }
 }
+
+.romeo-editor {
+  max-width: min(1000px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+}
+
+.romeo-editor-sub {
+  margin: 4px 0 12px;
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+
+.romeo-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.romeo-editor-section {
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 8px;
+  padding: 8px 12px 12px;
+  margin: 0;
+}
+
+.romeo-editor-section > legend,
+.romeo-editor-section > summary {
+  font-weight: 600;
+  font-size: 0.85rem;
+  padding: 0 4px;
+  opacity: 0.85;
+  cursor: pointer;
+}
+
+.romeo-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 8px;
+  font-size: 0.85rem;
+}
+
+.romeo-field-label {
+  opacity: 0.8;
+}
+
+.romeo-field-hint {
+  font-size: 0.75rem;
+  opacity: 0.55;
+}
+
+.romeo-field input,
+.romeo-field select,
+.romeo-field textarea {
+  padding: 5px 7px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.romeo-field-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.romeo-field-row > .romeo-field {
+  flex: 1 1 140px;
+}
+
+.romeo-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 2px 8px;
+}
+
+.romeo-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: normal;
+}
+
+.romeo-editor-args {
+  min-height: 70px;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+}
+
+.romeo-editor-yaml-details {
+  margin-top: 12px;
+}
+
+.romeo-editor-yaml {
+  width: 100%;
+  min-height: 220px;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-family: ui-monospace, monospace;
+  font-size: 0.78rem;
+  box-sizing: border-box;
+}
+
+.romeo-editor-expert {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  margin-left: 12px;
+  font-size: 0.8rem;
+  font-weight: normal;
+}
+
+.romeo-editor-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 10px;
+  font-size: 0.82rem;
+}
+
+.romeo-msg-error {
+  color: #dc2626;
+}
+
+.romeo-msg-warn {
+  color: #d97706;
+}
+
+.romeo-danger {
+  border-color: #dc2626;
+  color: #dc2626;
+  margin-right: auto;
+}
+
+.romeo-check input[type="checkbox"] {
+  width: auto;
+  flex: 0 0 auto;
+}
+
+.romeo-editor .romeo-dialog-footer {
+  position: sticky;
+  bottom: -12px;
+  padding: 10px 0 4px;
+  background: Canvas;
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}

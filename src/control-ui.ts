@@ -1,6 +1,7 @@
 import { defineControlUiPlugin } from "openclaw/plugin-sdk/control-ui";
 import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { contract } from "./contract.js";
+import { openEditor } from "./editor.js";
 import "./control-ui.css";
 
 type Fiche = {
@@ -15,6 +16,7 @@ type Fiche = {
   verified: string;
   categories: string[];
   license: string;
+  source: string;
   chat: boolean;
   api: string;
   state: string;
@@ -110,11 +112,21 @@ function mount(container: HTMLElement, context: any) {
   advancedBody.append(timeInput, resaInput);
   advanced.append(advancedBody);
 
+  const newFicheButton = el("button", "romeo-btn", "Nouvelle fiche");
   const tunnelButton = el("button", "romeo-btn", "Reconnecter le tunnel");
   const gatewayButton = el("button", "romeo-btn", "Démarrer la gateway");
   const gatewayStopButton = el("button", "romeo-btn", "Arrêter la gateway");
   const syncButton = el("button", "romeo-btn", "Synchroniser les modèles");
-  controls.append(projectSelect, projectInput, advanced, tunnelButton, gatewayButton, gatewayStopButton, syncButton);
+  controls.append(
+    projectSelect,
+    projectInput,
+    advanced,
+    newFicheButton,
+    tunnelButton,
+    gatewayButton,
+    gatewayStopButton,
+    syncButton,
+  );
 
   const banner = el("p", "romeo-banner");
   banner.hidden = true;
@@ -206,6 +218,16 @@ function mount(container: HTMLElement, context: any) {
       if (write) busy = false;
     }
   }
+
+  const editorApi = {
+    el,
+    call,
+    fail,
+    onSaved: async () => {
+      await refresh();
+    },
+  };
+  newFicheButton.onclick = () => void openEditor(editorApi, undefined);
 
   function notify(fiche: Fiche) {
     fail(`${fiche.name} est prêt — « Ouvrir le chat » est disponible.`);
@@ -342,7 +364,7 @@ function mount(container: HTMLElement, context: any) {
 
       const nameCell = el("td");
       nameCell.append(el("strong", undefined, fiche.name));
-      if (fiche.verified !== "true") nameCell.append(el("span", "romeo-badge", fiche.verified));
+      if (fiche.verified && fiche.verified !== "true") nameCell.append(el("span", "romeo-badge", fiche.verified));
       if (fiche.state === "ready" && !declared.has(fiche.servedName)) {
         nameCell.append(el("span", "romeo-badge romeo-warn", "non déclaré"));
       }
@@ -439,6 +461,10 @@ function mount(container: HTMLElement, context: any) {
         logsButton.onclick = () => openLogs(fiche);
         actions.append(logsButton);
       }
+
+      const editButton = el("button", "romeo-btn", fiche.source === "perso" ? "Éditer" : "Dupliquer");
+      editButton.onclick = () => void openEditor(editorApi, fiche.id);
+      actions.append(editButton);
 
       const verifyButton = el("button", "romeo-btn", "Vérifier");
       if (fiche.verifyAt) {

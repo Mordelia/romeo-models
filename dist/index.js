@@ -11671,6 +11671,7 @@ var Fiche = typebox_exports.Object(
     verified: typebox_exports.String(),
     categories: typebox_exports.Array(typebox_exports.String()),
     license: typebox_exports.String(),
+    source: typebox_exports.String(),
     chat: typebox_exports.Boolean(),
     api: typebox_exports.String(),
     state: typebox_exports.String(),
@@ -11825,6 +11826,39 @@ var contract = defineFeatureContract({
         },
         { additionalProperties: false }
       )
+    },
+    fiche_get: {
+      kind: "query",
+      description: "Read the raw YAML of a personal or catalog fiche.",
+      input: typebox_exports.Object({ id: typebox_exports.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
+      output: typebox_exports.Object({ source: typebox_exports.String(), yaml: typebox_exports.String() }, { additionalProperties: false })
+    },
+    fiche_options: {
+      kind: "query",
+      description: "Engine versions installed on ROMEO and the catalog categories.",
+      input: typebox_exports.Object({}, { additionalProperties: false }),
+      output: typebox_exports.Object(
+        {
+          engines: typebox_exports.Record(typebox_exports.String(), typebox_exports.Array(typebox_exports.String())),
+          categories: typebox_exports.Array(typebox_exports.String())
+        },
+        { additionalProperties: false }
+      )
+    },
+    fiche_save: {
+      kind: "action",
+      description: "Validate and write a personal fiche under ~/.romeollmtool/configs.",
+      input: typebox_exports.Object(
+        { id: typebox_exports.String({ minLength: 1, maxLength: 128 }), yaml: typebox_exports.String({ maxLength: 2e5 }) },
+        { additionalProperties: false }
+      ),
+      output: typebox_exports.Object({ path: typebox_exports.String() }, { additionalProperties: false })
+    },
+    fiche_delete: {
+      kind: "action",
+      description: "Move a personal fiche aside (never a catalog fiche).",
+      input: typebox_exports.Object({ id: typebox_exports.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
+      output: typebox_exports.Object({ deleted: typebox_exports.Boolean(), backup: typebox_exports.String() }, { additionalProperties: false })
     },
     sync_models: {
       kind: "action",
@@ -12082,7 +12116,7 @@ function parseCatalog(stream) {
     const id = path.split("/").pop().replace(/\.yaml$/, "");
     try {
       const doc = (0, import_yaml.parse)(buffer.join("\n"));
-      if (doc && typeof doc === "object") fiches.set(id, { ...doc, id });
+      if (doc && typeof doc === "object") fiches.set(id, { ...doc, id, __source: path.includes("/.romeollmtool/configs/") ? "perso" : "catalog" });
     } catch {
     }
   };
@@ -12236,6 +12270,8 @@ async function snapshot(cfg, providerModels2) {
     base.error = error instanceof Error ? error.message : String(error);
     return base;
   }
+  const sources = /* @__PURE__ */ new Map();
+  for (const [id, doc] of catalog) if (doc.__source) sources.set(id, String(doc.__source));
   base.reachable = true;
   base.fiches = [...catalog.entries()].filter(([, doc]) => cfg.showBlocked || doc.verified !== "blocked").map(([id, doc]) => {
     const job = jobs.get(id);
@@ -12252,9 +12288,10 @@ async function snapshot(cfg, providerModels2) {
       nodes: Number(doc.slurm?.nodes ?? 1),
       gpus: Number(doc.slurm?.gpus ?? 1),
       memory: String(doc.slurm?.memory ?? ""),
-      verified: String(doc.verified ?? "false"),
+      verified: String(doc.verified ?? ""),
       categories: Array.isArray(doc.category) ? doc.category.map(String) : [],
       license: String(doc.license ?? ""),
+      source: sources.get(id) ?? "catalog",
       chat: service(doc).chat,
       api: service(doc).api,
       state,
@@ -12465,6 +12502,147 @@ ${log}` };
   }
   return { running: true, summary: log || "d\xE9marrage\u2026" };
 }
+var CONFIG_DIR = "$HOME/.romeollmtool/configs";
+var CATALOG_DIR = "/apps/romeotools/romeollmtool/catalog";
+var ENGINE_IDS = ["vllm", "sglang", "llamaserver"];
+var CATEGORIES = [
+  "general",
+  "reasoning",
+  "tools",
+  "vision",
+  "long-context",
+  "moe",
+  "embedding",
+  "ranking",
+  "stt",
+  "tts",
+  "image",
+  "code"
+];
+function sshInput(cfg, remote, input, timeoutMs = 3e4) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      "ssh",
+      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR", cfg.sshHost, remote],
+      { stdio: ["pipe", "pipe", "pipe"] }
+    );
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`timeout apr\xE8s ${timeoutMs} ms`));
+    }, timeoutMs);
+    child.stdout.on("data", (chunk) => stdout += chunk);
+    child.stderr.on("data", (chunk) => stderr += chunk);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(stdout);
+      else reject(new Error(stderr.trim() || `exit ${code}`));
+    });
+    child.stdin.end(input);
+  });
+}
+async function ficheGet(cfg, id) {
+  assertId(id, "identifiant");
+  const remote = `if [ -f ${CONFIG_DIR}/${id}.yaml ]; then echo @@PERSO; cat ${CONFIG_DIR}/${id}.yaml; elif [ -f ${CATALOG_DIR}/${id}.yaml ]; then echo @@CATALOG; cat ${CATALOG_DIR}/${id}.yaml; else echo @@NONE; fi`;
+  const out = await ssh(cfg, remote, 2e4);
+  if (out.startsWith("@@PERSO")) return { source: "perso", yaml: out.slice("@@PERSO".length).trimStart() };
+  if (out.startsWith("@@CATALOG")) return { source: "catalog", yaml: out.slice("@@CATALOG".length).trimStart() };
+  return { source: "none", yaml: "" };
+}
+var optionsCache = null;
+async function ficheOptions(cfg) {
+  if (optionsCache && Date.now() - optionsCache.at < 3e5) return optionsCache.value;
+  const out = await ssh(cfg, `ls -d /apps/romeotools/llmvenvs/*/ 2>/dev/null | sed 's#.*/llmvenvs/##; s#/$##'`, 2e4);
+  const engines = { vllm: [], sglang: [], llamaserver: [] };
+  for (const line of out.split("\n")) {
+    const name = line.trim();
+    if (!name) continue;
+    const engine = ENGINE_IDS.find((id) => name.startsWith(`${id}-`));
+    if (engine) engines[engine].push(name.slice(engine.length + 1));
+  }
+  for (const list of Object.values(engines)) list.sort();
+  const value = { engines, categories: [...CATEGORIES] };
+  optionsCache = { at: Date.now(), value };
+  return value;
+}
+var FORBIDDEN_KEYS = ["api_key", "hf_token", "token"];
+var FORBIDDEN_ARGS = ["--api-key", "--port", "--host"];
+function validateFiche(yamlText) {
+  const errors = [];
+  const warnings = [];
+  let doc;
+  try {
+    doc = (0, import_yaml.parse)(yamlText);
+  } catch (error) {
+    return { errors: [`YAML invalide : ${error instanceof Error ? error.message : String(error)}`], warnings };
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    return { errors: ["la fiche doit \xEAtre un objet YAML"], warnings };
+  }
+  const engine = String(doc.engine ?? "");
+  if (!ENGINE_IDS.includes(engine)) errors.push("engine doit \xEAtre vllm, sglang ou llamaserver");
+  const section = doc[engine] ?? {};
+  if (!section.model) errors.push("le mod\xE8le (model:) est obligatoire");
+  if (!section.version && !section.engine_dir) errors.push("version: (moteur partag\xE9) ou engine_dir: est obligatoire");
+  for (const key of FORBIDDEN_KEYS) {
+    if (doc[key] !== void 0) errors.push(`${key} n'a pas sa place dans une fiche`);
+  }
+  const args = Array.isArray(section.extra_args) ? section.extra_args : [];
+  for (const flag of FORBIDDEN_ARGS) {
+    if (args.some((arg) => String(arg).startsWith(flag))) errors.push(`${flag} est interdit dans extra_args`);
+  }
+  const time = doc.slurm?.time;
+  if (time !== void 0) {
+    const match = /^(\d{1,2}):(\d{2}):(\d{2})$/.exec(String(time));
+    if (!match) errors.push("slurm.time doit \xEAtre au format HH:MM:SS");
+    else if (Number(match[1]) > 24 || Number(match[1]) === 24 && (Number(match[2]) > 0 || Number(match[3]) > 0)) {
+      errors.push("slurm.time ne peut pas d\xE9passer 24:00:00");
+    }
+  } else {
+    warnings.push("slurm.time absent : la valeur par d\xE9faut de romeollmtool s'appliquera");
+  }
+  if (doc.slurm?.constraint && doc.slurm.constraint !== "armgpu") {
+    warnings.push("constraint n'est pas armgpu : les mod\xE8les tournent sur les n\u0153uds GPU");
+  }
+  if (doc.slurm?.memory && !/^\d+[GMT]$/i.test(String(doc.slurm.memory))) {
+    errors.push("slurm.memory doit ressembler \xE0 128G");
+  }
+  if (doc.verified !== void 0 && doc.verified !== "experimental") {
+    warnings.push("verified est r\xE9serv\xE9 au catalogue partag\xE9 ; laisse \xAB experimental \xBB sur une fiche perso");
+  }
+  return { errors, warnings };
+}
+async function ficheSave(cfg, id, yamlText) {
+  assertId(id, "identifiant");
+  let doc;
+  try {
+    doc = (0, import_yaml.parse)(yamlText);
+  } catch (error) {
+    throw new Error(`YAML invalide : ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("la fiche doit \xEAtre un objet YAML");
+  doc.id = id;
+  const cleaned = (0, import_yaml.stringify)(doc, { lineWidth: 0 });
+  const { errors } = validateFiche(cleaned);
+  if (errors.length) throw new Error(errors.join(" \xB7 "));
+  const path = `${CONFIG_DIR}/${id}.yaml`;
+  const remote = `mkdir -p ${CONFIG_DIR} && umask 077 && cat > ${path}.tmp && chmod 600 ${path}.tmp && mv ${path}.tmp ${path} && echo ok`;
+  await sshInput(cfg, remote, cleaned.endsWith("\n") ? cleaned : `${cleaned}
+`);
+  return { path: `~/.romeollmtool/configs/${id}.yaml` };
+}
+async function ficheDelete(cfg, id) {
+  assertId(id, "identifiant");
+  const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+  const remote = `if [ -f ${CONFIG_DIR}/${id}.yaml ]; then mv ${CONFIG_DIR}/${id}.yaml ${CONFIG_DIR}/${id}.yaml.deleted-${stamp}; echo moved; else echo absent; fi`;
+  const out = await ssh(cfg, remote, 2e4);
+  return { deleted: out.trim() === "moved", backup: out.trim() === "moved" ? `~/.romeollmtool/configs/${id}.yaml.deleted-${stamp}` : "" };
+}
 
 // src/cli.ts
 function providerModels(ctx, providerId) {
@@ -12532,7 +12710,11 @@ var feature = defineFeaturePlugin({
       logs: ({ jobId, lines }) => logs(config(), jobId, lines),
       verify_start: ({ fiche, projectCode, timeLimit }) => verify_start(config(), fiche, projectCode, timeLimit),
       verify_status: ({ fiche }) => verify_status(config(), fiche),
-      sync_models: async () => sync_models(config(), await liveProvider(config()))
+      sync_models: async () => sync_models(config(), await liveProvider(config())),
+      fiche_get: ({ id }) => ficheGet(config(), id),
+      fiche_options: () => ficheOptions(config()),
+      fiche_save: ({ id, yaml }) => ficheSave(config(), id, yaml),
+      fiche_delete: ({ id }) => ficheDelete(config(), id)
     };
   }
 });

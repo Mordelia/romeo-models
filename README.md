@@ -89,6 +89,24 @@ lifetime, the tunnel, and the GPU-hours of the last 7 days (expandable per fiche
 
 Errors stay on screen until you dismiss them (×) or a later action succeeds.
 
+## Fiche editor
+
+**Nouvelle fiche** opens a form that writes `~/.romeollmtool/configs/<id>.yaml`:
+identity (id, name, categories), model (engine, installed version, model id,
+served name, service type), resources (nodes, GPUs, CPUs, memory, wall time),
+and an advanced block (engine arguments, environment, download folder, license).
+The YAML is previewed live and can be edited by hand (checkbox in the YAML
+block); switching back parses it into the form.
+
+`Éditer` opens a personal fiche, `Dupliquer` opens a catalog fiche as a personal
+override (the shared catalog is never modified, and the dialog says so).
+`Supprimer` moves the file to `<id>.yaml.deleted-<timestamp>` — nothing is
+destroyed.
+
+Validation runs before writing: id slug, model, engine version, wall time ≤ 24 h,
+memory format, forbidden `--api-key`/`--port`/`--host` arguments, no secrets in
+the fiche. The server re-validates and writes atomically with mode 600.
+
 ## Model picker
 
 `models.providers.<providerId>.models` only contains the chat-capable fiches
@@ -155,11 +173,10 @@ openclaw plugins validate
 
 **Done** — tunnel supervision, background model sync, CLI, persistent errors,
 launch confirmation, per-fiche GPU-hours, verify dates, responsive layout,
-bundled dependencies, headless E2E in the repo.
+bundled dependencies, headless E2E in the repo, fiche editor.
 
 **Next**
 - Notification on a channel (Telegram/Discord) when a fiche becomes ready.
-- Fiche editor for personal configs (`~/.romeollmtool/configs/`).
 - Multi-user: per-request SSH identity instead of the gateway owner's key.
 - "Launch and chat" in one click (queue the intent, open the dock when ready).
 
