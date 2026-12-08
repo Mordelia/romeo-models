@@ -315,14 +315,14 @@ export async function logs(cfg, jobId, lines) {
     return { text: await ssh(cfg, remote, 30000) };
 }
 /** Build the models.providers entry for every fiche, keeping the existing baseUrl/apiKey. */
-export async function buildProviderPatch(cfg, fiches, existing = {}) {
+export async function buildProviderPatch(cfg, fiches, existing = {}, serving) {
     const remoteKey = (await ssh(cfg, `cat "$HOME/.romeollmtool/secrets/gateway.key"`, 15000)).trim();
     // `openclaw config get` redacts secrets, so never copy its apiKey back into the config.
     const existingKey = typeof existing?.apiKey === "string" && !existing.apiKey.startsWith("__OPENCLAW") ? existing.apiKey : "";
     const apiKey = remoteKey || existingKey;
     const seen = new Set();
     const models = [...fiches.entries()]
-        .filter(([, doc]) => service(doc).chat)
+        .filter(([id, doc]) => service(doc).chat && (!serving || serving.has(id)))
         .map(([id, doc]) => {
         const engine = String(doc.engine ?? "vllm");
         const categories = Array.isArray(doc.category) ? doc.category.map(String) : [];
@@ -355,9 +355,27 @@ export async function buildProviderPatch(cfg, fiches, existing = {}) {
         },
     };
 }
+export async function readReady(cfg) {
+    const remote = `P=$(sed -n 's/.*"port": *\\([0-9]*\\).*/\\1/p' "$HOME/.romeollmtool/gateway.json" 2>/dev/null); ` +
+        `[ -n "$P" ] || exit 0; ` +
+        `K=$(cat "$HOME/.romeollmtool/secrets/gateway.key" 2>/dev/null); ` +
+        `curl -s --max-time 5 -H "Authorization: Bearer $K" "http://127.0.0.1:$P/v1/models" || true`;
+    try {
+        const raw = (await ssh(cfg, remote, 20000)).trim();
+        return raw ? readyFiches(JSON.parse(raw)) : null;
+    }
+    catch {
+        return null;
+    }
+}
+/** Declare only the fiches that are chat-capable AND ready right now. */
 export async function sync_models(cfg, existing = {}) {
-    const catalog = parseCatalog(await ssh(cfg, CATALOG_CMD, 30000));
-    const patch = await buildProviderPatch(cfg, catalog, existing);
+    const [catalog, ready] = await Promise.all([parseCatalog(await ssh(cfg, CATALOG_CMD, 30000)), readReady(cfg)]);
+    // An unreachable gateway must not wipe the declared list.
+    if (ready === null)
+        throw new Error("gateway injoignable : liste des modèles inchangée");
+    const serving = new Set(ready);
+    const patch = await buildProviderPatch(cfg, catalog, existing, serving);
     const provider = patch.models.providers[cfg.providerId];
     // In-process write: shelling out to `openclaw config patch` deadlocks inside the Gateway,
     // because the CLI asks the very Gateway that is awaiting this operation.
@@ -366,7 +384,9 @@ export async function sync_models(cfg, existing = {}) {
         models.mode = "merge";
         models.providers = { ...(models.providers ?? {}), [cfg.providerId]: provider };
         return { ...config, models };
-    });
+    }, undefined, undefined, 
+    // Shrinking the list when a model stops is the whole point of this write.
+    { allowConfigSizeDrop: true });
     return { count: provider.models.length, provider: cfg.providerId, models: provider.models.map((m) => m.id) };
 }
 /** Slurm accounts the user can bill. `default` is not a project. */

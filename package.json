@@ -1,6 +1,6 @@
 {
   "name": "openclaw-plugin-romeo-models",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "type": "module",
   "private": true,
   "description": "Launch, stop and chat with romeollmtool models on ROMEO from the OpenClaw Control UI.",

@@ -68,9 +68,10 @@ support (the effort level is forwarded through `chat_template_kwargs`).
 
 1. Open the Control UI, click **ROMEO** in the sidebar.
 2. Pick your **Slurm account** in the header (the list comes from `sshare`).
-3. **Synchroniser les modèles** declares every fiche in
-   `models.providers.<providerId>.models` (it reads the fiches, keeps your
-   `baseUrl`/`apiKey`, and replaces the model list).
+3. **Synchroniser les modèles** declares the fiches that are **serving right now**
+   in `models.providers.<providerId>.models` (chat-capable and `ready: true`), so
+   the OpenClaw model picker stays short. The page keeps it in sync on its own
+   while it is open; it never writes when the gateway is unreachable.
 4. **Démarrer la gateway** if the header says it is stopped.
 5. **Lancer** a fiche, watch it move to `prêt`, then **Ouvrir le chat**.
 
@@ -116,7 +117,8 @@ multi-minute check never blocks the UI.
   which the row says `démarrage` (with the elapsed time) and the gateway answers
   `503 en cours de chargement`. `Ouvrir le chat` only appears once it is `prêt`.
 - `sync_models` **replaces** `models.providers.<providerId>.models` and only
-  declares chat-capable fiches. Hand-tuned entries there are regenerated.
+  declares chat-capable fiches that are ready. Hand-tuned entries there are
+  regenerated, and a model that stops disappears from the picker.
 - Vision follows the fiche's `category`: a fiche without `vision` is declared
   `input: ["text"]`. Fix the fiche, then sync again.
 - `contextWindow` is capped at 131 072 tokens on purpose; a 1M-token budget

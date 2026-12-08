@@ -386,6 +386,7 @@ export async function buildProviderPatch(
   cfg: RomeoConfig,
   fiches: Map<string, Record<string, any>>,
   existing: any = {},
+  serving?: Set<string>,
 ) {
   const remoteKey = (await ssh(cfg, `cat "$HOME/.romeollmtool/secrets/gateway.key"`, 15000)).trim();
   // `openclaw config get` redacts secrets, so never copy its apiKey back into the config.
@@ -394,7 +395,7 @@ export async function buildProviderPatch(
   const apiKey = remoteKey || existingKey;
   const seen = new Set<string>();
   const models = [...fiches.entries()]
-    .filter(([, doc]) => service(doc).chat)
+    .filter(([id, doc]) => service(doc).chat && (!serving || serving.has(id)))
     .map(([id, doc]) => {
       const engine = String(doc.engine ?? "vllm");
       const categories: string[] = Array.isArray(doc.category) ? doc.category.map(String) : [];
@@ -428,18 +429,42 @@ export async function buildProviderPatch(
   };
 }
 
+export async function readReady(cfg: RomeoConfig): Promise<string[] | null> {
+  const remote =
+    `P=$(sed -n 's/.*"port": *\\([0-9]*\\).*/\\1/p' "$HOME/.romeollmtool/gateway.json" 2>/dev/null); ` +
+    `[ -n "$P" ] || exit 0; ` +
+    `K=$(cat "$HOME/.romeollmtool/secrets/gateway.key" 2>/dev/null); ` +
+    `curl -s --max-time 5 -H "Authorization: Bearer $K" "http://127.0.0.1:$P/v1/models" || true`;
+  try {
+    const raw = (await ssh(cfg, remote, 20000)).trim();
+    return raw ? readyFiches(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Declare only the fiches that are chat-capable AND ready right now. */
 export async function sync_models(cfg: RomeoConfig, existing: any = {}) {
-  const catalog = parseCatalog(await ssh(cfg, CATALOG_CMD, 30000));
-  const patch = await buildProviderPatch(cfg, catalog, existing);
+  const [catalog, ready] = await Promise.all([parseCatalog(await ssh(cfg, CATALOG_CMD, 30000)), readReady(cfg)]);
+  // An unreachable gateway must not wipe the declared list.
+  if (ready === null) throw new Error("gateway injoignable : liste des modèles inchangée");
+  const serving = new Set(ready);
+  const patch = await buildProviderPatch(cfg, catalog, existing, serving);
   const provider = patch.models.providers[cfg.providerId]!;
   // In-process write: shelling out to `openclaw config patch` deadlocks inside the Gateway,
   // because the CLI asks the very Gateway that is awaiting this operation.
-  await updateConfig((config) => {
-    const models = { ...(config.models ?? {}) };
-    models.mode = "merge";
-    models.providers = { ...(models.providers ?? {}), [cfg.providerId]: provider as any };
-    return { ...config, models };
-  });
+  await updateConfig(
+    (config) => {
+      const models = { ...(config.models ?? {}) };
+      models.mode = "merge";
+      models.providers = { ...(models.providers ?? {}), [cfg.providerId]: provider as any };
+      return { ...config, models };
+    },
+    undefined,
+    undefined,
+    // Shrinking the list when a model stops is the whole point of this write.
+    { allowConfigSizeDrop: true },
+  );
   return { count: provider.models.length, provider: cfg.providerId, models: provider.models.map((m) => m.id) };
 }
 

@@ -39,6 +39,8 @@ function mount(container, context) {
     let category = "";
     let busy = false;
     const previous = new Map();
+    let lastSynced = "";
+    let lastSyncAt = 0;
     const root = el("section", "romeo-page");
     const head = el("header", "romeo-head");
     const title = el("h1", undefined, "ROMEO");
@@ -171,6 +173,30 @@ function mount(container, context) {
         }
         render();
         schedule();
+        void maybeSyncReady();
+    }
+    /** Keep the OpenClaw model picker to what is actually serving right now. */
+    async function maybeSyncReady() {
+        if (!snapshot || busy || !snapshot.gateway.running)
+            return;
+        const desired = snapshot.fiches
+            .filter((fiche) => fiche.chat && fiche.state === "ready")
+            .map((fiche) => fiche.servedName)
+            .sort();
+        const signature = desired.join(",");
+        if (!lastSynced)
+            lastSynced = [...snapshot.providerModels].sort().join(",");
+        if (signature === lastSynced)
+            return;
+        if (Date.now() - lastSyncAt < 15000)
+            return;
+        lastSynced = signature;
+        lastSyncAt = Date.now();
+        const result = await call("sync_models", {}, true);
+        if (result && snapshot) {
+            snapshot.providerModels = result.models;
+            render();
+        }
     }
     async function refreshStats() {
         const next = await call("stats", { days: 7 });
