@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Add docs/web-search.md and deploy/searxng/: a self-hosted SearXNG instance, so the agent actually gets web_search instead of silently answering from memory.
+
 ## 0.5.0 — personal fiche editor
 
 - Create, edit, duplicate and delete personal fiches from the Control UI, with a form and a live YAML preview, plus an expert mode that edits the YAML directly.

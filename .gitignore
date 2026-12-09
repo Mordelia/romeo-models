@@ -1,3 +1,6 @@
 node_modules/
 *.log
 .DS_Store
+
+# Local SearXNG instance secret
+deploy/searxng/settings.yml

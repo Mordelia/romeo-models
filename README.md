@@ -42,4 +42,4 @@ Then open the Control UI, click **ROMEO**, pick your Slurm account and launch a 
 
 ## Docs
 
-[Usage](docs/usage.md) · [How it works](docs/how-it-works.md) · [Troubleshooting](docs/troubleshooting.md) · [Changes](docs/changes.md) · [Development](docs/development.md)
+[Usage](docs/usage.md) · [How it works](docs/how-it-works.md) · [Troubleshooting](docs/troubleshooting.md) · [Changes](docs/changes.md) · [Development](docs/development.md) · [Web search](docs/web-search.md)
